@@ -224,6 +224,7 @@ unsafe extern "system" fn winevent_proc(
             });
         }
         0x0003 => {
+            crate::backend::message_loop::settings_foreground_changed();
             // EVENT_SYSTEM_FOREGROUND. Preserve occurrence time before any other
             // work; callback delivery and the backend consumer can both lag.
             let stamp = ForegroundStamp::from_win_event(

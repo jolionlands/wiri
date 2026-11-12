@@ -1042,6 +1042,22 @@ async fn run() -> Result<()> {
                         let _ = handle.show_window(wid.as_isize(), show);
                     }
                 }
+                TrayAction::Settings => {
+                    use std::os::windows::process::CommandExt;
+                    let result = wiri::settings::controller::companion_path("wiri-settings.exe")
+                        .and_then(|path| {
+                            std::process::Command::new(path)
+                                .arg("--config")
+                                .arg(&reload.config_path)
+                                .creation_flags(0x08000000)
+                                .spawn()
+                                .map(|_| ())
+                                .map_err(Into::into)
+                        });
+                    if let Err(error) = result {
+                        warn!(%error, "Could not open Wiri Settings; repair the installation");
+                    }
+                }
                 TrayAction::ReloadConfig => {
                     info!("Tray: Reloading config");
                     // Tray reload bypasses the file-watcher channel (used for explicit

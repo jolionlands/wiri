@@ -27,6 +27,16 @@ use crate::utils::WindowId;
 const WM_STOP_MESSAGE_LOOP: u32 = WM_USER + 100;
 /// Custom message sent to the hotkey thread to trigger re-registration
 const WM_RELOAD_HOTKEYS: u32 = WM_USER + 102;
+const WM_SETTINGS_FOCUS: u32 = WM_USER + 103;
+
+/// Reuse the existing foreground WinEvent stream, with no extra polling timer.
+pub(crate) fn settings_foreground_changed() {
+    if let Some(state) = HOTKEY_THREAD.lock().as_ref() {
+        unsafe {
+            let _ = PostThreadMessageW(state.thread_id, WM_SETTINGS_FOCUS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 // Do NOT use MOD_NOREPEAT (0x4000) — it causes RegisterHotKey to fail on
 // ARM64 Windows. Key repeat is debounced in software.
@@ -84,7 +94,11 @@ fn bind_to_hotkey(
 /// terminal-spawn binding is parameterised by `terminal` (see
 /// [`resolve_terminal_action`]) so callers pick up the user's preferred terminal
 /// instead of always launching the same one.
-fn default_hotkeys(prefix: u32, shift_prefix: u32, terminal: Action) -> Vec<(u32, u32, Action)> {
+pub(crate) fn default_hotkeys(
+    prefix: u32,
+    shift_prefix: u32,
+    terminal: Action,
+) -> Vec<(u32, u32, Action)> {
     vec![
         (prefix, 0x25, Action::FocusColumnLeft),  // Left
         (prefix, 0x27, Action::FocusColumnRight), // Right
@@ -419,6 +433,11 @@ fn register_hotkeys(
     hwnd: HWND,
     hotkeys: &[(u32, u32, Action)],
 ) -> (Vec<i32>, HashMap<i32, Action>) {
+    // RegisterHotKey itself removes a chord from the application. Ignoring its
+    // WM_HOTKEY would still break editing, so registrations are suspended too.
+    if crate::window::foreground_is_settings() {
+        return (Vec::new(), HashMap::new());
+    }
     let base_id = 32768i32;
     let mut registered_ids: Vec<i32> = Vec::new();
 
@@ -733,6 +752,7 @@ impl MessageLoop {
         }
         keyboard::configure_latin_fallback();
         let (mut registered_ids, _) = register_hotkeys(hwnd, &current_hotkeys);
+        let mut settings_active = crate::window::foreground_is_settings();
         // Snapshot mirror for `current_bindings()` queries from IPC.
         update_current_bindings_snapshot(
             &current_hotkeys,
@@ -758,6 +778,19 @@ impl MessageLoop {
                 // and must reach `DispatchMessageW` instead.
                 if msg.message == WM_STOP_MESSAGE_LOOP && msg.hwnd.0.is_null() {
                     break;
+                }
+                let settings_now = crate::window::foreground_is_settings();
+                if settings_now != settings_active {
+                    unregister_hotkeys(hwnd, &registered_ids);
+                    registered_ids = if settings_now {
+                        Vec::new()
+                    } else {
+                        register_hotkeys(hwnd, &current_hotkeys).0
+                    };
+                    settings_active = settings_now;
+                }
+                if msg.message == WM_SETTINGS_FOCUS && msg.hwnd.0.is_null() {
+                    continue;
                 }
                 // The tray icon is hosted here too: one session UI thread instead of two pumps.
                 if crate::hooks::tray::handle_message(msg.message) {
@@ -850,10 +883,11 @@ impl MessageLoop {
                     // never generates it, so normal keys cannot double-fire.
                     let index = (msg.wParam.0 as i32 - 32768) as usize;
                     if let Some((mods, vk, _)) = current_hotkeys.get(index) {
-                        let action = keyboard::ENGINE.lock().fallback(
+                        let action = keyboard::ENGINE.lock().fallback_for_surface(
                             (*mods, *vk),
                             crate::input::last_press_was_repeat(*vk),
                             std::time::Instant::now(),
+                            crate::window::foreground_is_settings(),
                         );
                         if let Some(action) = action {
                             info!("HOTKEY id={} -> {:?}", msg.wParam.0, action);
@@ -1899,7 +1933,7 @@ fn resolve_terminal_action(engine: &Arc<parking_lot::RwLock<TilingEngine>>) -> A
 }
 
 /// Pure core of [`resolve_terminal_action`].
-fn terminal_action_from_config(cfg: Option<&crate::config::Config>) -> Action {
+pub(crate) fn terminal_action_from_config(cfg: Option<&crate::config::Config>) -> Action {
     if let Some(cfg) = cfg {
         for bind in &cfg.binds.hotkeys {
             match bind.parse_action() {

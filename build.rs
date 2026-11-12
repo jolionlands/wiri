@@ -13,9 +13,54 @@ fn main() {
     // Re-run when git state changes. .git/HEAD covers branch switches; the
     // reflog at .git/logs/HEAD is appended on every commit/reset, so watching
     // it catches new commits that don't change which ref HEAD points to.
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/logs/HEAD");
+    // A linked worktree has a .git file, not a .git directory. Resolve both
+    // per-worktree and common ref paths so all three binaries share this build.
+    for git_path in ["HEAD", "logs/HEAD"] {
+        if let Ok(output) = Command::new("git")
+            .args(["rev-parse", "--git-path", git_path])
+            .output()
+        {
+            if output.status.success() {
+                println!(
+                    "cargo:rerun-if-changed={}",
+                    String::from_utf8_lossy(&output.stdout).trim()
+                );
+            }
+        }
+    }
+    if let Ok(output) = Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(path) = Command::new("git")
+                .args([
+                    "rev-parse",
+                    "--git-path",
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                ])
+                .output()
+            {
+                if path.status.success() {
+                    println!(
+                        "cargo:rerun-if-changed={}",
+                        String::from_utf8_lossy(&path.stdout).trim()
+                    );
+                }
+            }
+        }
+    }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=resources/wiri.manifest");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("resources/wiri.manifest");
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    }
 
     // ---- WIRI_GIT_HASH --------------------------------------------------
     let hash = Command::new("git")

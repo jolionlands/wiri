@@ -24,6 +24,7 @@ const ID_TRAY_ABOUT: usize = 1005;
 const ID_TRAY_FOCUS_PREV: usize = 1006;
 const ID_TRAY_SCREENSHOT: usize = 1007;
 const ID_TRAY_CAPTURE_WINDOW: usize = 1008;
+const ID_TRAY_SETTINGS: usize = 1009;
 
 /// Wakes whoever polls [`TrayIcon::try_recv_action`] (the daemon's main loop): a tray click is
 /// the only thing that puts an action in the channel, so the poller sleeps until this fires
@@ -45,6 +46,8 @@ fn send_action(tx: &mpsc::Sender<TrayAction>, action: TrayAction) {
 /// Actions that the tray icon can trigger
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
+    /// Open the matching on-demand settings companion.
+    Settings,
     /// Show/hide all wiri-managed windows (toggle).
     ShowHide,
     /// Reload the on-disk configuration file.
@@ -292,8 +295,8 @@ impl TrayIcon {
             WM_TRAYICON => {
                 let event = lparam.0 as u32;
                 // WM_RBUTTONUP (0x205): show context menu.
-                // WM_LBUTTONUP (0x202): single left click → focus the most
-                //   recently focused tile (matches what most WM trays do).
+                // WM_LBUTTONUP (0x202): open settings. Focus previous remains
+                // available in the context menu.
                 if event == 0x205 {
                     Self::show_context_menu(hwnd);
                 } else if event == 0x202 {
@@ -303,7 +306,7 @@ impl TrayIcon {
                     ) as *mut mpsc::Sender<TrayAction>;
                     if !tx_ptr.is_null() {
                         let tx = &*tx_ptr;
-                        send_action(tx, TrayAction::FocusPrevious);
+                        send_action(tx, TrayAction::Settings);
                     }
                 }
                 LRESULT(0)
@@ -318,6 +321,7 @@ impl TrayIcon {
                 if !tx_ptr.is_null() {
                     let tx = &*tx_ptr;
                     match cmd_id {
+                        ID_TRAY_SETTINGS => send_action(tx, TrayAction::Settings),
                         ID_TRAY_SHOW_HIDE => {
                             send_action(tx, TrayAction::ShowHide);
                         }
@@ -384,6 +388,16 @@ impl TrayIcon {
             let open_dir_text: Vec<u16> = "Open Config Folder…\0".encode_utf16().collect();
             let about_text: Vec<u16> = "About wiri…\0".encode_utf16().collect();
             let quit_text: Vec<u16> = "Quit\0".encode_utf16().collect();
+
+            let settings_text: Vec<u16> = "Wiri Settings…\0".encode_utf16().collect();
+            AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_SETTINGS,
+                PCWSTR(settings_text.as_ptr()),
+            )
+            .ok();
+            AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null()).ok();
 
             AppendMenuW(
                 hmenu,
