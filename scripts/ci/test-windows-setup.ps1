@@ -126,6 +126,11 @@ try {
     foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) { New-PeFixture (Join-Path $upgradeBin $name) 0xAA64 4 }
     $upgradeArgs = $packageArgs.Clone(); $upgradeArgs.Bin = $upgradeBin; $upgradeArgs.Version = '0.2.1'; $upgradeArgs.BuildCommit = 'fedcba0987654321'
     $upgrade = & $packager @upgradeArgs
+    $sameVersionBin = Join-Path $root 'same version new commit binaries'
+    New-Item -ItemType Directory -Path $sameVersionBin | Out-Null
+    foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) { New-PeFixture (Join-Path $sameVersionBin $name) 0xAA64 3 }
+    $sameVersionArgs = $packageArgs.Clone(); $sameVersionArgs.Bin = $sameVersionBin; $sameVersionArgs.BuildCommit = 'abcdef1234567890'
+    $sameVersion = & $packager @sameVersionArgs
 
     $setupArgs = @(('/DIR="' + $app + '"'))
     $uninstaller = Join-Path $app '.setup\unins000.exe'
@@ -208,10 +213,29 @@ try {
     $expectedStringBytes = -join ([Text.Encoding]::Unicode.GetBytes($unicode + [char]0) | ForEach-Object { $_.ToString('x2') })
     Assert ($stringBackup.Count -eq 1 -and $stringBackup[0]['kind'] -ceq '2' -and $stringBackup[0]['bytes.hex'] -ceq $expectedStringBytes) 'Registration backup did not preserve exact Unicode value bytes/type.'
 
+    Run-Setup $sameVersion.Setup $setupArgs (Join-Path $root 'same-version-new-commit-upgrade.log')
+    foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) {
+        Assert ((Hash (Join-Path $app $name)) -ceq (Hash (Join-Path $sameVersionBin $name))) "Same-version upgrade failed to replace owned bytes: $name"
+    }
+    $sameVersionInstalled = Get-Content -LiteralPath (Join-Path $app '.setup\package.json') -Raw | ConvertFrom-Json
+    Assert ($sameVersionInstalled.version -ceq '0.2.0' -and $sameVersionInstalled.build_commit -ceq 'abcdef1234567890') 'Same-version upgrade lost the new source identity.'
+    $sameVersionReceipt = Read-Ini (Join-Path $app '.setup\installed.ini')
+    Assert ($sameVersionReceipt['package']['build_commit'] -ceq 'abcdef1234567890') 'Same-version receipt retained the previous source commit.'
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($appsKeyPath)
+    Assert ($key.GetValue('DisplayVersion') -ceq '0.2.0') 'Same-version upgrade changed the product version.'
+    $key.Close(); $key = $null
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($regPath + '\Environment')
+    Assert ($key.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString -and $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ceq $pathAfterPreRepair) 'Same-version upgrade changed PATH bytes/type or duplicated the application entry.'
+    $key.Close(); $key = $null
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($regPath + '\Run')
+    Assert ($null -eq $key.GetValue('wiri') -and $key.GetValue('OtherApp') -ceq '"C:\Keep\other.exe" --unchanged') 'Same-version upgrade changed startup registrations.'
+    $key.Close(); $key = $null
+    Assert ((Hash $config) -ceq $configHash -and (Hash $include) -ceq $includeHash) 'Same-version upgrade changed configuration.'
+
     [IO.File]::WriteAllText((Join-Path $app 'wiri-settings.exe'), 'user-modified packaged image')
     Run-Setup $upgrade.Setup $setupArgs (Join-Path $root 'modified-payload.log') $false
     Assert ([IO.File]::ReadAllText((Join-Path $app 'wiri-settings.exe')) -ceq 'user-modified packaged image') 'Upgrade overwrote a modified package file.'
-    Copy-Item -LiteralPath (Join-Path $bin 'wiri-settings.exe') -Destination (Join-Path $app 'wiri-settings.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $sameVersionBin 'wiri-settings.exe') -Destination (Join-Path $app 'wiri-settings.exe') -Force
     Run-Setup $upgrade.Setup $setupArgs (Join-Path $root 'upgrade.log')
     foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) {
         Assert ((Hash (Join-Path $app $name)) -ceq (Hash (Join-Path $upgradeBin $name))) "Upgrade failed to replace owned bytes: $name"
@@ -285,7 +309,7 @@ try {
     Assert (Test-Path -LiteralPath $x64.Setup) 'x64 package build failed.'
     New-PeFixture (Join-Path $bin 'wiri-settings.exe') 0xAA64 3
     Assert-Throws { & $packager @x64Args } 'PE machine'
-    $summary = [ordered]@{ fixture_id = $id; root = $root; passed = $true; scenarios = @('ARM64 package', 'x64 package', 'mixed-PE rejection', 'spaces/Unicode install', 'exact manifest hashes', 'legacy migration/backups', 'PATH REG_SZ/REG_EXPAND_SZ preservation', 'later PATH edit preserved on removal', 'disabled startup preservation', 'enabled startup migration', 'repair from retained installer', '0.2.0 to 0.2.1 upgrade', 'raw Installed Apps byte/type backups', 'unknown legacy/destination/startup/shortcut/metadata refusal', 'second installation directory refused', 'modified payload refusal/preservation', 'uninstall preserves configuration/user files/backups'); production_registration_mutations = $false }
+    $summary = [ordered]@{ fixture_id = $id; root = $root; passed = $true; scenarios = @('ARM64 package', 'x64 package', 'mixed-PE rejection', 'spaces/Unicode install', 'exact manifest hashes', 'legacy migration/backups', 'PATH REG_SZ/REG_EXPAND_SZ preservation', 'later PATH edit preserved on removal', 'disabled startup preservation', 'enabled startup migration', 'repair from retained installer', 'same-version/new-commit upgrade', '0.2.0 to 0.2.1 upgrade', 'raw Installed Apps byte/type backups', 'unknown legacy/destination/startup/shortcut/metadata refusal', 'second installation directory refused', 'modified payload refusal/preservation', 'uninstall preserves configuration/user files/backups'); production_registration_mutations = $false }
 } finally {
     if ($key) { $key.Close() }
     if (Get-Variable uninstaller -ErrorAction SilentlyContinue) {
