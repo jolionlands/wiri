@@ -3,6 +3,7 @@ use super::{
     controller::{self, RuntimeSnapshot},
     document::SettingsDocument,
     fields::{self, FieldKind, Values},
+    theme::{Appearance, Theme},
 };
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -20,8 +21,8 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::KeyboardAndMouse::{EnableWindow, GetFocus},
-            Shell::ShellExecuteW,
+            Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::*,
         },
     },
@@ -34,6 +35,7 @@ pub struct Options {
     pub dpi: u32,
     pub width: i32,
     pub height: i32,
+    pub appearance: Appearance,
 }
 const PAGES: [&str; 6] = [
     "Home",
@@ -76,6 +78,11 @@ const ADD_RULE: usize = 126;
 const PREVIEW_RULE: usize = 127;
 const EDIT_COMMON: usize = 128;
 const NEW_RULE: usize = 129;
+const HOME_SURFACE: usize = 130;
+const GO_LAYOUT: usize = 140;
+const GO_SHORTCUTS: usize = 141;
+const GO_APPLICATIONS: usize = 142;
+const ALL_SHORTCUTS: usize = 143;
 const FIELD_BASE: usize = 200;
 const WORKER_REPLY: u32 = WM_APP + 31;
 enum Work {
@@ -138,6 +145,31 @@ struct Child {
     height: i32,
     combo: bool,
 }
+struct Brush(HBRUSH);
+impl Brush {
+    unsafe fn new(color: COLORREF) -> Self {
+        Self(CreateSolidBrush(color))
+    }
+}
+impl Drop for Brush {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.0);
+        }
+    }
+}
+struct Paint {
+    canvas: Brush,
+    surface: Brush,
+}
+impl Paint {
+    unsafe fn new(theme: Theme) -> Self {
+        Self {
+            canvas: Brush::new(theme.canvas),
+            surface: Brush::new(theme.surface),
+        }
+    }
+}
 #[derive(Clone, Default, PartialEq, Eq)]
 struct RuleForm {
     app_id: String,
@@ -194,6 +226,9 @@ struct App {
     offline: bool,
     status: String,
     rebuilding: bool,
+    appearance: Appearance,
+    theme: Theme,
+    paint: Option<Paint>,
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -296,6 +331,9 @@ impl App {
             offline,
             status: "Changes stay in this window until you save.".into(),
             rebuilding: false,
+            appearance: o.appearance,
+            theme: Theme::load(o.appearance),
+            paint: None,
         }
     }
     fn scale(&self, n: i32) -> i32 {
@@ -328,10 +366,15 @@ impl App {
         id: usize,
     ) -> Result<HWND> {
         // SS_NOPREFIX (0x80): page headings display literal ampersands.
-        let style = if class.to_string().unwrap_or_default() == "STATIC" {
-            style | WINDOW_STYLE(0x80)
-        } else {
-            style
+        let name = class.to_string().unwrap_or_default();
+        let style = match name.as_str() {
+            "STATIC" => style | WINDOW_STYLE(0x80),
+            "BUTTON" if style.0 & 0xf <= BS_DEFPUSHBUTTON as u32 => {
+                WINDOW_STYLE((style.0 & !0xf) | BS_OWNERDRAW as u32)
+            }
+            "LISTBOX" => style | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32),
+            "COMBOBOX" => style | WINDOW_STYLE((CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32),
+            _ => style,
         };
         let hwnd = CreateWindowExW(
             if class.to_string().unwrap_or_default() == "EDIT" {
@@ -352,7 +395,80 @@ impl App {
             None,
         )?;
         SendMessageW(hwnd, WM_SETFONT, WPARAM(self.font.0 as usize), LPARAM(0));
+        self.theme_control(hwnd);
+        if name == "LISTBOX" {
+            SendMessageW(
+                hwnd,
+                LB_SETITEMHEIGHT,
+                WPARAM(0),
+                LPARAM(self.scale(26) as isize),
+            );
+        } else if name == "COMBOBOX" {
+            for index in [usize::MAX, 0] {
+                SendMessageW(
+                    hwnd,
+                    CB_SETITEMHEIGHT,
+                    WPARAM(index),
+                    LPARAM(self.scale(24) as isize),
+                );
+            }
+            SetWindowSubclass(hwnd, Some(combo_proc), 1, self.hwnd.0 as usize).ok()?;
+        }
         Ok(hwnd)
+    }
+    unsafe fn theme_control(&self, hwnd: HWND) {
+        let name = if self.theme.high_contrast {
+            PCWSTR::null()
+        } else if self.theme.dark {
+            w!("DarkMode_Explorer")
+        } else {
+            w!("Explorer")
+        };
+        // Standard controls retain native interaction and accessibility. The
+        // palette below also paints their client areas if this theme is absent.
+        let _ = SetWindowTheme(hwnd, name, PCWSTR::null());
+    }
+    unsafe fn refresh_theme(&mut self) -> Result<()> {
+        let next = Theme::load(self.appearance);
+        if next == self.theme {
+            return Ok(());
+        }
+        self.capture();
+        let scroll = self.scroll;
+        self.theme = next;
+        self.paint = Some(Paint::new(next));
+        next.apply_titlebar(self.hwnd);
+        for control in [
+            self.nav,
+            self.save_button,
+            self.revert_button,
+            self.refresh_button,
+            self.panel,
+        ] {
+            self.theme_control(control);
+        }
+        self.build_page()?;
+        self.scroll = scroll;
+        self.layout()?;
+        for hwnd in [
+            self.hwnd,
+            self.panel,
+            self.nav,
+            self.brand,
+            self.byline,
+            self.title,
+            self.subtitle,
+            self.status_label,
+            self.save_button,
+            self.revert_button,
+            self.refresh_button,
+        ]
+        .into_iter()
+        .chain(self.children.iter().map(|c| c.hwnd))
+        {
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+        Ok(())
     }
     unsafe fn init(&mut self) -> Result<()> {
         if !self.forced_dpi {
@@ -361,11 +477,13 @@ impl App {
         self.font = self.make_font(14, false);
         self.heading_font = self.make_font(28, true);
         self.small_font = self.make_font(12, false);
+        self.paint = Some(Paint::new(self.theme));
+        self.theme.apply_titlebar(self.hwnd);
         self.brand = self.control(self.hwnd, w!("STATIC"), "Wiri", WINDOW_STYLE(0), 0)?;
         self.byline = self.control(
             self.hwnd,
             w!("STATIC"),
-            "WINDOW MANAGER",
+            "Window manager",
             WINDOW_STYLE(0),
             0,
         )?;
@@ -437,6 +555,7 @@ impl App {
             GetModuleHandleW(None)?,
             None,
         )?;
+        self.theme_control(self.panel);
         self.status_label =
             self.control(self.hwnd, w!("STATIC"), &self.status, WINDOW_STYLE(0), 0)?;
         SendMessageW(
@@ -617,9 +736,38 @@ impl App {
         }
         match self.page {
             0 => {
-                self.note(&self.snapshot.message.clone(), 0, 64)?;
-                self.button("&Start Wiri", START, 0, 80, 140)?;
-                self.button("S&top Wiri", STOP, 152, 80, 140)?;
+                // SS_OWNERDRAW is 0x0d in the Win32 static-control contract.
+                self.child(
+                    w!("STATIC"),
+                    "",
+                    WINDOW_STYLE(0x0d),
+                    HOME_SURFACE,
+                    (0, 0, -8, 184),
+                )?;
+                let heading = if self.snapshot.stopped {
+                    "Ready when you are"
+                } else if self.snapshot.compatible {
+                    "Your windows, in order"
+                } else {
+                    "Your workspace"
+                };
+                let heading =
+                    self.child(w!("STATIC"), heading, WINDOW_STYLE(0), 0, (18, 15, -26, 38))?;
+                SendMessageW(
+                    heading,
+                    WM_SETFONT,
+                    WPARAM(self.heading_font.0 as usize),
+                    LPARAM(0),
+                );
+                self.child(
+                    w!("STATIC"),
+                    &self.snapshot.message.clone(),
+                    WINDOW_STYLE(0),
+                    0,
+                    (18, 59, -26, 38),
+                )?;
+                self.button("&Start Wiri", START, 18, 104, 136)?;
+                self.button("S&top Wiri", STOP, 166, 104, 124)?;
                 let _ = EnableWindow(
                     self.controls[&START],
                     !self.busy && self.snapshot.stopped && !self.offline,
@@ -630,10 +778,10 @@ impl App {
                 );
                 let hwnd = self.child(
                     w!("BUTTON"),
-                    "Start Wiri when I sign in to Windows",
+                    "Start with Windows",
                     WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
                     STARTUP,
-                    (0, 140, -8, 30),
+                    (18, 146, -26, 28),
                 )?;
                 set_checked(hwnd, self.startup);
                 let _ = EnableWindow(
@@ -644,24 +792,24 @@ impl App {
                     self.controls[&START],
                     !self.busy && self.snapshot.stopped && !self.offline && self.document.is_some(),
                 );
-                let explanation = if !self.startup_error.is_empty() {
-                    format!(
-                        "Startup entry needs attention: {} See Diagnostics for details.",
-                        self.startup_error
-                    )
-                } else if self.document.is_none() {
-                    format!("Configuration needs attention: {} Open Diagnostics to fix it. You can still stop the running manager.",self.load_error)
-                } else {
-                    "Opening Settings or saving a configuration keeps a stopped Wiri stopped. Start Wiri when you are ready to arrange your windows.".into()
-                };
-                self.note(&explanation, 187, 70)?;
-                self.note("GETTING AROUND", 270, 25)?;
-                self.edit(&self.shortcut_reference(true), 0, 305, 210, true)?;
-                self.note(
-                    &format!("CONFIGURATION\r\n{}", self.path.display()),
-                    540,
-                    66,
+                self.note("Make it yours", 207, 24)?;
+                self.button("Layout", GO_LAYOUT, 0, 239, 140)?;
+                self.button("Shortcuts", GO_SHORTCUTS, 152, 239, 140)?;
+                self.button("Application rules", GO_APPLICATIONS, 304, 239, 164)?;
+                self.note("Your shortcuts", 294, 24)?;
+                self.button("See all shortcuts", ALL_SHORTCUTS, 304, 287, 164)?;
+                self.child(
+                    w!("STATIC"),
+                    &self.shortcut_reference(true),
+                    WINDOW_STYLE(0),
+                    0,
+                    (0, 331, -8, 108),
                 )?;
+                if !self.startup_error.is_empty() || self.document.is_none() {
+                    self.status =
+                        "Configuration or startup needs attention. Open Diagnostics for details."
+                            .into();
+                }
             }
             1 | 2 | 4 => {
                 let indices: Vec<_> = fields::FIELDS
@@ -930,11 +1078,22 @@ impl App {
         let _ = EnableWindow(self.controls[&PREVIEW_RULE], self.editing_rule.is_none());
         self.note(&format!("{} new rule(s) staged. Width: pixels, percentage, ‘app’ for the app’s own size, or blank to inherit. A workspace name must already exist; leave blank to inherit. Preview matches uses the latest manager snapshot.",self.new_rules.len()),y+48,92)
     }
-    fn shortcut_reference(&self, _quick: bool) -> String {
-        self.document
+    fn shortcut_reference(&self, quick: bool) -> String {
+        let reference = self
+            .document
             .as_ref()
             .map(|d| fields::shortcut_reference(&d.config))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if quick {
+            reference
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .take(6)
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        } else {
+            reference
+        }
     }
     unsafe fn capture(&mut self) {
         if self.rebuilding {
@@ -1127,6 +1286,179 @@ impl App {
                 "Wiri Settings"
             },
         );
+        let _ = InvalidateRect(self.save_button, None, true);
+    }
+    unsafe fn control_background(&self, hwnd: HWND) -> bool {
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(hwnd, &mut name);
+        let name = String::from_utf16_lossy(&name[..n.max(0) as usize]);
+        (hwnd != self.nav
+            && matches!(
+                name.as_str(),
+                "Edit" | "EDIT" | "ComboBox" | "COMBOBOX" | "ListBox" | "LISTBOX" | "ComboLBox"
+            ))
+            || (self.page == 0 && self.children.iter().any(|c| c.hwnd == hwnd && c.y < 184))
+    }
+    unsafe fn draw_item(&self, item: &DRAWITEMSTRUCT) {
+        let dc = item.hDC;
+        let saved = SaveDC(dc);
+        SetBkMode(dc, TRANSPARENT);
+        let mut r = item.rcItem;
+        let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+        let disabled =
+            item.itemState.0 & ODS_DISABLED.0 != 0 || !IsWindowEnabled(item.hwndItem).as_bool();
+        let parent_surface = self.control_background(item.hwndItem);
+        let parent = if parent_surface {
+            self.theme.surface
+        } else {
+            self.theme.canvas
+        };
+        let (background, foreground, border, label, centered) = if item.CtlType == ODT_BUTTON {
+            let primary =
+                (item.CtlID as usize == SAVE && self.dirty()) || item.CtlID as usize == START;
+            let background = if disabled {
+                parent
+            } else if primary {
+                self.theme.accent
+            } else if selected {
+                self.theme.selection
+            } else {
+                self.theme.raised
+            };
+            (
+                background,
+                if disabled {
+                    self.theme.muted
+                } else if primary {
+                    self.theme.accent_text
+                } else {
+                    self.theme.text
+                },
+                if disabled {
+                    self.theme.raised
+                } else if primary {
+                    self.theme.accent
+                } else {
+                    self.theme.border
+                },
+                text(item.hwndItem),
+                true,
+            )
+        } else if item.CtlType == ODT_STATIC {
+            (
+                self.theme.surface,
+                self.theme.text,
+                self.theme.raised,
+                String::new(),
+                false,
+            )
+        } else {
+            let nav = item.CtlID as usize == NAV;
+            let background = if selected {
+                self.theme.selection
+            } else if nav {
+                self.theme.canvas
+            } else {
+                self.theme.surface
+            };
+            let label = if item.itemID == u32::MAX {
+                String::new()
+            } else {
+                let (len_message, text_message) = if item.CtlType == ODT_COMBOBOX {
+                    (CB_GETLBTEXTLEN, CB_GETLBTEXT)
+                } else {
+                    (LB_GETTEXTLEN, LB_GETTEXT)
+                };
+                let len = SendMessageW(
+                    item.hwndItem,
+                    len_message,
+                    WPARAM(item.itemID as usize),
+                    LPARAM(0),
+                )
+                .0;
+                if len < 0 {
+                    String::new()
+                } else {
+                    let mut b = vec![0u16; len as usize + 1];
+                    let n = SendMessageW(
+                        item.hwndItem,
+                        text_message,
+                        WPARAM(item.itemID as usize),
+                        LPARAM(b.as_mut_ptr() as isize),
+                    )
+                    .0;
+                    if n < 0 {
+                        String::new()
+                    } else {
+                        String::from_utf16_lossy(&b[..n as usize])
+                    }
+                }
+            };
+            (
+                background,
+                if disabled {
+                    self.theme.muted
+                } else if selected {
+                    self.theme.selection_text
+                } else {
+                    self.theme.text
+                },
+                background,
+                label,
+                false,
+            )
+        };
+        let parent_brush = Brush::new(parent);
+        FillRect(dc, &r, parent_brush.0);
+        if item.CtlType == ODT_BUTTON || item.CtlType == ODT_STATIC || item.CtlID as usize == NAV {
+            let brush = Brush::new(background);
+            let pen = CreatePen(PS_SOLID, 1, border);
+            let old_brush = SelectObject(dc, brush.0);
+            let old_pen = SelectObject(dc, pen);
+            let radius = self.scale(8);
+            let _ = RoundRect(dc, r.left, r.top, r.right - 1, r.bottom - 1, radius, radius);
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+            let _ = DeleteObject(pen);
+        } else {
+            let brush = Brush::new(background);
+            FillRect(dc, &r, brush.0);
+        }
+        if item.CtlID as usize == NAV && selected {
+            let brush = Brush::new(self.theme.accent);
+            let indicator = RECT {
+                left: r.left,
+                top: r.top + self.scale(10),
+                right: r.left + self.scale(3),
+                bottom: r.bottom - self.scale(10),
+            };
+            FillRect(dc, &indicator, brush.0);
+        }
+        SelectObject(dc, self.font);
+        SetTextColor(dc, foreground);
+        r.left += self.scale(if centered { 8 } else { 12 });
+        r.right -= self.scale(8);
+        let mut label = label.encode_utf16().collect::<Vec<_>>();
+        let mut flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+        if centered {
+            flags |= DT_CENTER;
+        } else {
+            flags |= DT_NOPREFIX;
+        }
+        if item.itemState.0 & ODS_NOACCEL.0 != 0 {
+            flags |= DT_HIDEPREFIX;
+        }
+        // An owner-drawn surface has no caption. Do not pass the dangling
+        // pointer of an empty Rust slice to the native text renderer.
+        if !label.is_empty() {
+            DrawTextW(dc, &mut label, &mut r, flags);
+        }
+        if item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0 {
+            let mut focus = item.rcItem;
+            let _ = InflateRect(&mut focus, -self.scale(4), -self.scale(4));
+            let _ = DrawFocusRect(dc, &focus);
+        }
+        let _ = RestoreDC(dc, saved);
     }
     unsafe fn layout(&mut self) -> Result<()> {
         let mut r = RECT::default();
@@ -1140,7 +1472,7 @@ impl App {
             self.scale(23),
             self.scale(150),
             self.scale(38),
-            true,
+            false,
         )?;
         MoveWindow(
             self.byline,
@@ -1148,7 +1480,7 @@ impl App {
             self.scale(64),
             self.scale(150),
             self.scale(22),
-            true,
+            false,
         )?;
         MoveWindow(
             self.nav,
@@ -1156,7 +1488,7 @@ impl App {
             self.scale(109),
             self.scale(170),
             (h - self.scale(140)).max(self.scale(100)),
-            true,
+            false,
         )?;
         MoveWindow(
             self.title,
@@ -1164,7 +1496,7 @@ impl App {
             self.scale(24),
             (w - x - right).max(1),
             self.scale(38),
-            true,
+            false,
         )?;
         MoveWindow(
             self.subtitle,
@@ -1172,7 +1504,7 @@ impl App {
             self.scale(69),
             (w - x - right).max(1),
             self.scale(39),
-            true,
+            false,
         )?;
         MoveWindow(
             self.panel,
@@ -1180,7 +1512,7 @@ impl App {
             self.scale(120),
             (w - x - right).max(1),
             (h - self.scale(218)).max(self.scale(90)),
-            true,
+            false,
         )?;
         MoveWindow(
             self.status_label,
@@ -1188,7 +1520,7 @@ impl App {
             h - self.scale(87),
             (w - x - right).max(1),
             self.scale(38),
-            true,
+            false,
         )?;
         MoveWindow(
             self.refresh_button,
@@ -1196,7 +1528,7 @@ impl App {
             h - self.scale(40),
             self.scale(136),
             self.scale(29),
-            true,
+            false,
         )?;
         MoveWindow(
             self.revert_button,
@@ -1204,7 +1536,7 @@ impl App {
             h - self.scale(40),
             self.scale(94),
             self.scale(29),
-            true,
+            false,
         )?;
         MoveWindow(
             self.save_button,
@@ -1212,7 +1544,7 @@ impl App {
             h - self.scale(40),
             self.scale(129),
             self.scale(29),
-            true,
+            false,
         )?;
         let mut panel = RECT::default();
         GetClientRect(self.panel, &mut panel)?;
@@ -1231,7 +1563,7 @@ impl App {
                 nPos: self.scroll,
                 ..Default::default()
             },
-            true,
+            false,
         );
         for c in &self.children {
             let width = if c.width < 0 {
@@ -1246,8 +1578,26 @@ impl App {
                 self.scale(c.y) - self.scroll,
                 width,
                 self.scale(if c.combo { 260 } else { c.height }),
-                true,
+                false,
             )?;
+        }
+        for hwnd in [
+            self.hwnd,
+            self.panel,
+            self.brand,
+            self.byline,
+            self.nav,
+            self.title,
+            self.subtitle,
+            self.status_label,
+            self.save_button,
+            self.revert_button,
+            self.refresh_button,
+        ]
+        .into_iter()
+        .chain(self.children.iter().map(|c| c.hwnd))
+        {
+            let _ = InvalidateRect(hwnd, None, true);
         }
         self.update_status();
         Ok(())
@@ -1415,6 +1765,22 @@ impl App {
             }
         } else if n == BN_CLICKED as u16 {
             match id {
+                GO_LAYOUT | GO_SHORTCUTS | GO_APPLICATIONS | ALL_SHORTCUTS => {
+                    self.capture();
+                    self.page = match id {
+                        GO_LAYOUT => 1,
+                        GO_APPLICATIONS => 3,
+                        _ => 2,
+                    };
+                    SendMessageW(self.nav, LB_SETCURSEL, WPARAM(self.page), LPARAM(0));
+                    self.build_page()?;
+                    if id == ALL_SHORTCUTS {
+                        // The reference follows the input controls; reveal it
+                        // without changing any draft values.
+                        self.scroll = self.scale(300);
+                        self.layout()?;
+                    }
+                }
                 SAVE => self.save()?,
                 REVERT => self.revert()?,
                 REFRESH => self.queue(Work::Refresh),
@@ -1587,10 +1953,87 @@ fn observed_matches(value: &serde_json::Value, app: &str) -> String {
     }
 }
 
+// A standard combo retains its native dropdown, keyboard handling and UIA
+// identity. Paint the arrow too: its legacy theme otherwise stays white even
+// when the owner-drawn choices and field follow the dark palette.
+unsafe extern "system" fn combo_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    root: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(combo_proc), id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if !matches!(msg, WM_PAINT | WM_PRINTCLIENT | WM_PRINT) {
+        return result;
+    }
+    let ptr = GetWindowLongPtrW(HWND(root as _), GWLP_USERDATA) as *const RefCell<App>;
+    if ptr.is_null() {
+        return result;
+    }
+    let Ok(app) = (*ptr).try_borrow() else {
+        return result;
+    };
+    let dc = if msg == WM_PAINT {
+        GetDC(hwnd)
+    } else {
+        HDC(wp.0 as _)
+    };
+    if dc.is_invalid() {
+        return result;
+    }
+    let mut info = COMBOBOXINFO {
+        cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+        ..Default::default()
+    };
+    if GetComboBoxInfo(hwnd, &mut info).is_ok() {
+        let brush = Brush::new(app.theme.raised);
+        FillRect(dc, &info.rcButton, brush.0);
+        let x = (info.rcButton.left + info.rcButton.right) / 2;
+        let y = (info.rcButton.top + info.rcButton.bottom) / 2;
+        let pen = CreatePen(
+            PS_SOLID,
+            app.scale(1).max(1),
+            if IsWindowEnabled(hwnd).as_bool() {
+                app.theme.text
+            } else {
+                app.theme.muted
+            },
+        );
+        let old = SelectObject(dc, pen);
+        let _ = MoveToEx(dc, x - app.scale(4), y - app.scale(2), None);
+        let _ = LineTo(dc, x, y + app.scale(2));
+        let _ = LineTo(dc, x + app.scale(4), y - app.scale(2));
+        SelectObject(dc, old);
+        let _ = DeleteObject(pen);
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect).is_ok() {
+            let border = Brush::new(app.theme.border);
+            FrameRect(dc, &rect, border.0);
+        }
+    }
+    if msg == WM_PAINT {
+        ReleaseDC(hwnd, dc);
+    }
+    result
+}
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if matches!(
         msg,
-        WM_COMMAND | WM_VSCROLL | WM_MOUSEWHEEL | WM_CTLCOLORSTATIC
+        WM_COMMAND
+            | WM_VSCROLL
+            | WM_MOUSEWHEEL
+            | WM_CTLCOLORSTATIC
+            | WM_CTLCOLOREDIT
+            | WM_CTLCOLORLISTBOX
+            | WM_CTLCOLORBTN
+            | WM_DRAWITEM
+            | WM_ERASEBKGND
     ) {
         if let Ok(parent) = GetParent(hwnd) {
             return SendMessageW(parent, msg, wp, lp);
@@ -1668,21 +2111,64 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         return DefWindowProcW(hwnd, msg, wp, lp);
     };
     let result: Result<()> = match msg {
-        WM_CTLCOLORSTATIC => {
+        WM_ERASEBKGND => {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect).ok();
+            if let Some(paint) = &app.paint {
+                FillRect(HDC(wp.0 as _), &rect, paint.canvas.0);
+            }
+            return LRESULT(1);
+        }
+        WM_DRAWITEM => {
+            app.draw_item(&*(lp.0 as *const DRAWITEMSTRUCT));
+            return LRESULT(1);
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let dc = HDC(wp.0 as _);
-            SetBkMode(dc, TRANSPARENT);
-            let small = SendMessageW(HWND(lp.0 as _), WM_GETFONT, WPARAM(0), LPARAM(0)).0
+            let child = HWND(lp.0 as _);
+            let surface = app.control_background(child);
+            SetBkMode(dc, OPAQUE);
+            SetBkColor(
+                dc,
+                if surface {
+                    app.theme.surface
+                } else {
+                    app.theme.canvas
+                },
+            );
+            let small = SendMessageW(child, WM_GETFONT, WPARAM(0), LPARAM(0)).0
                 == app.small_font.0 as isize;
             SetTextColor(
                 dc,
-                COLORREF(GetSysColor(if small {
-                    COLOR_GRAYTEXT
+                if small || !IsWindowEnabled(child).as_bool() {
+                    app.theme.muted
                 } else {
-                    COLOR_WINDOWTEXT
-                })),
+                    app.theme.text
+                },
             );
-            return LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize);
+            if let Some(paint) = &app.paint {
+                return LRESULT(if surface {
+                    paint.surface.0 .0
+                } else {
+                    paint.canvas.0 .0
+                } as isize);
+            }
+            return LRESULT(0);
         }
+        WM_THEMECHANGED | WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => app.refresh_theme(),
+        WM_SYSCOLORCHANGE => app.refresh_theme().map(|()| {
+            for control in [
+                app.nav,
+                app.save_button,
+                app.revert_button,
+                app.refresh_button,
+            ]
+            .into_iter()
+            .chain(app.children.iter().map(|c| c.hwnd))
+            {
+                SendMessageW(control, WM_SYSCOLORCHANGE, WPARAM(0), LPARAM(0));
+            }
+        }),
         WM_COMMAND => app.command(wp.0 & 0xffff, ((wp.0 >> 16) & 0xffff) as u16),
         WM_SIZE => app.layout(),
         WM_VSCROLL => {
@@ -1987,10 +2473,58 @@ pub fn self_test(out: &Path) -> Result<()> {
             dpi: 96,
             width: 1000,
             height: 760,
+            appearance: Appearance::System,
         };
         let window = Window::create(&options, true)?;
+        ensure!(
+            [140, 141, 142, 143]
+                .iter()
+                .all(|id| window.state.borrow().controls.contains_key(id))
+                && window.state.borrow().content_height <= 470,
+            "Home is missing compact configuration links or exceeds its normal viewport"
+        );
+        ensure!(
+            !window
+                .state
+                .borrow()
+                .children
+                .iter()
+                .any(|c| text(c.hwnd).contains(&config.display().to_string())),
+            "Home exposes the full technical configuration path"
+        );
+        for (id, page) in [
+            (GO_LAYOUT, 1),
+            (GO_SHORTCUTS, 2),
+            (GO_APPLICATIONS, 3),
+            (ALL_SHORTCUTS, 2),
+        ] {
+            window.page(0);
+            let button = window.state.borrow().controls[&id];
+            SendMessageW(button, BM_CLICK, WPARAM(0), LPARAM(0));
+            ensure!(
+                window.state.borrow().page == page,
+                "Home configuration link did not navigate"
+            );
+        }
         window.page(1);
         window.field("inner_gaps", "27.5")?;
+        for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+            window.state.borrow_mut().appearance = appearance;
+            SendMessageW(window.hwnd(), WM_SETTINGCHANGE, WPARAM(0), LPARAM(0));
+            ensure!(
+                window.state.borrow().theme == Theme::load(appearance)
+                    && text(window.state.borrow().controls[&FIELD_BASE]) == "27.5"
+                    && window.state.borrow().dirty(),
+                "A live theme change lost an unsaved field"
+            );
+            for page in 0..6 {
+                window.page(page);
+                window.capture(&out.join(format!("{name}-page-{page}-96.bmp")))?;
+            }
+            window.page(1);
+        }
+        window.state.borrow_mut().appearance = Appearance::System;
+        SendMessageW(window.hwnd(), WM_THEMECHANGED, WPARAM(0), LPARAM(0));
         window.page(2);
         let modifier_index = fields::FIELDS
             .iter()
@@ -2167,6 +2701,7 @@ pub fn self_test(out: &Path) -> Result<()> {
                 dpi,
                 width,
                 height,
+                appearance: Appearance::System,
             };
             let preview = Window::create(&o, true)?;
             preview.capture(&out.join(format!("layout-{name}.bmp")))?;
@@ -2191,6 +2726,9 @@ pub fn self_test(out: &Path) -> Result<()> {
                 s.scroll > 0,
                 "Keyboard focus cannot reveal controls below the compact fold"
             );
+            drop(s);
+            preview.page(0);
+            preview.capture(&out.join(format!("home-{name}.bmp")))?;
         }
         let invalid = out.join("invalid.kdl");
         std::fs::write(&invalid, "layout { gaps { inner broken; } }")?;
@@ -2202,6 +2740,7 @@ pub fn self_test(out: &Path) -> Result<()> {
                 dpi: 96,
                 width: 720,
                 height: 540,
+                appearance: Appearance::System,
             },
             true,
         )?;
@@ -2221,6 +2760,7 @@ pub fn self_test(out: &Path) -> Result<()> {
                 dpi: 96,
                 width: 1000,
                 height: 760,
+                appearance: Appearance::System,
             },
             true,
         )?;
@@ -2319,7 +2859,7 @@ pub fn self_test(out: &Path) -> Result<()> {
         std::fs::write(
             out.join("result.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"passed":true,"native_controls":true,"checks":["draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics","direct and caption closing end message loop","worker reply during close question retains draft"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
+                &serde_json::json!({"passed":true,"native_controls":true,"checks":["compact Home configuration links and concise content","live light/dark/system themes preserve draft fields","captionless ownerdraw surfaces render without callback exceptions","draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics","direct and caption closing end message loop","worker reply during close question retains draft"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
             )?,
         )?;
         Ok(())
