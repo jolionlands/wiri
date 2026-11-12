@@ -1,8 +1,8 @@
 //! Source-preserving, validated transactions for the native settings window.
 //!
-//! Singleton sections cannot be repeated in a physical KDL file. Each scalar save
-//! therefore creates an immutable, same-directory ConfigPart and appends its final
-//! `include` to the root. Only requested fields enter that part. Existing root and
+//! Singleton sections cannot be repeated in a physical KDL file. Scalar changes
+//! therefore live in immutable, same-directory ConfigParts whose includes are
+//! appended in source order. Only requested fields enter those parts. Existing root and
 //! user include bytes are never serialized from Config. Old parts and preimage
 //! backups intentionally remain available; automatic compaction is not performed.
 
@@ -35,6 +35,57 @@ pub struct RuleSource {
     pub ordinal: usize,
     pub raw: String,
     pub summary: String,
+}
+
+/// Change only the direct common properties owned by Applications. Matching,
+/// advanced fields, and neighboring trivia keep their exact source. Comments
+/// inside a replaced owned block belong to that block; outside comments survive.
+pub fn update_rule_properties(raw: &str, properties: &str) -> Result<String> {
+    check_controls(properties)?;
+    let parsed = kdl::parse(raw).context("Invalid window rule")?;
+    ensure!(
+        parsed.nodes.len() == 1 && norm(&parsed.nodes[0].name) == "window-rule",
+        "Expected exactly one window-rule"
+    );
+    let properties_parsed = kdl::parse(properties).context("Invalid common rule properties")?;
+    let owned = |name: &str| {
+        matches!(
+            norm(name).as_str(),
+            "open-floating" | "open-on-workspace" | "default-column-width"
+        )
+    };
+    let mut names = std::collections::HashSet::new();
+    for property in &properties_parsed.nodes {
+        ensure!(
+            owned(&property.name),
+            "The common editor does not own '{}'",
+            property.name
+        );
+        ensure!(
+            names.insert(norm(&property.name)),
+            "Duplicate common rule property '{}'",
+            property.name
+        );
+    }
+    let rule = &parsed.nodes[0];
+    let close = rule_range(raw, rule)?.end - 1;
+    let mut ranges = rule
+        .kids()
+        .iter()
+        .filter(|node| owned(&node.name))
+        .map(|node| node_range(raw, node))
+        .collect::<Result<Vec<_>>>()?;
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut candidate = raw.to_owned();
+    if !properties_parsed.nodes.is_empty() {
+        let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+        candidate.insert_str(close, &format!("{newline}{}{newline}", properties.trim()));
+    }
+    for range in ranges {
+        candidate.replace_range(range, "");
+    }
+    validate(Path::new("window-rule.kdl"), &candidate)?;
+    Ok(candidate)
 }
 
 impl SettingsDocument {
@@ -87,40 +138,81 @@ impl SettingsDocument {
         }
         self.require_unchanged()?;
         let newline = self.newline();
-        let mut owned_fragment = None;
-        let appended = if parsed
+        let mut owned_fragments = Vec::new();
+        if parsed
             .nodes
             .iter()
             .all(|node| matches!(norm(&node.name).as_str(), "window-rule" | "include"))
         {
-            fragment.trim().to_owned()
+            append_source(&mut candidate, fragment.trim(), newline);
+        } else if !parsed
+            .nodes
+            .iter()
+            .any(|node| norm(&node.name) == "window-rule")
+        {
+            self.append_part(&mut candidate, fragment, &mut owned_fragments)?;
         } else {
-            let part = OwnedFile::write_new(
-                self.path
-                    .parent()
-                    .context("Configuration has no directory")?,
-                self.path
-                    .file_name()
-                    .context("Configuration has no file name")?,
-                "kdl",
-                fragment.as_bytes(),
-            )?;
-            let name = part
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("Settings fragment file name is not Unicode")?;
-            let include = format!("include {}", quote(name));
-            owned_fragment = Some(part);
-            include
-        };
-        // An unconditional boundary also protects a final // comment without a newline.
-        candidate.push_str(newline);
-        candidate.push_str(&appended);
-        candidate.push_str(newline);
+            // First validate the original physical fragment in its complete effective
+            // context. Splitting around root rules must not accidentally permit two
+            // singleton definitions that production rejects within one ConfigPart.
+            {
+                let whole = self.stage_part(fragment)?;
+                let mut unsplit = candidate.clone();
+                append_source(&mut unsplit, &part_include(&whole)?, newline);
+                validate(&self.path, &unsplit)?;
+            }
+            let mut cursor = 0;
+            for node in parsed
+                .nodes
+                .iter()
+                .filter(|node| norm(&node.name) == "window-rule")
+            {
+                let range = rule_range(fragment, node)?;
+                self.append_part(
+                    &mut candidate,
+                    &fragment[cursor..range.start],
+                    &mut owned_fragments,
+                )?;
+                append_source(&mut candidate, &fragment[range.clone()], newline);
+                cursor = range.end;
+            }
+            self.append_part(&mut candidate, &fragment[cursor..], &mut owned_fragments)?;
+        }
         self.commit(candidate)?;
-        if let Some(mut part) = owned_fragment {
+        for mut part in owned_fragments {
             part.retain();
+        }
+        Ok(())
+    }
+
+    fn stage_part(&self, source: &str) -> Result<OwnedFile> {
+        OwnedFile::write_new(
+            self.path
+                .parent()
+                .context("Configuration has no directory")?,
+            self.path
+                .file_name()
+                .context("Configuration has no file name")?,
+            "kdl",
+            source.as_bytes(),
+        )
+    }
+
+    fn append_part(
+        &self,
+        candidate: &mut String,
+        source: &str,
+        owned: &mut Vec<OwnedFile>,
+    ) -> Result<()> {
+        if source.trim().is_empty() {
+            return Ok(());
+        }
+        if kdl::parse(source)?.nodes.is_empty() {
+            append_source(candidate, source, self.newline());
+        } else {
+            let part = self.stage_part(source)?;
+            append_source(candidate, &part_include(&part)?, self.newline());
+            owned.push(part);
         }
         Ok(())
     }
@@ -328,6 +420,22 @@ fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+fn append_source(candidate: &mut String, source: &str, newline: &str) {
+    // Boundaries also protect final // comments without a newline.
+    candidate.push_str(newline);
+    candidate.push_str(source);
+    candidate.push_str(newline);
+}
+
+fn part_include(part: &OwnedFile) -> Result<String> {
+    let name = part
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Settings fragment file name is not Unicode")?;
+    Ok(format!("include {}", quote(name)))
+}
+
 fn byte_offset(text: &str, wanted: Pos) -> Result<usize> {
     let mut current = Pos { line: 1, col: 1 };
     let mut characters = text.char_indices().peekable();
@@ -351,22 +459,76 @@ fn byte_offset(text: &str, wanted: Pos) -> Result<usize> {
 }
 
 fn rule_range(text: &str, node: &Node) -> Result<Range<usize>> {
-    let start = byte_offset(text, node.pos)?;
-    let open = node
-        .children_pos
-        .context("A window-rule needs a children block")?;
-    let open = byte_offset(text, open)?;
-    // Probe closing braces with the production parser rather than implementing a
-    // second lexer for raw strings, literal Windows paths and nested comments.
-    for (offset, _) in text[open..].match_indices('}') {
-        let end = open + offset + 1;
-        if let Ok(parsed) = kdl::parse(&text[start..end]) {
-            if parsed.nodes.len() == 1 {
-                return Ok(start..end);
+    ensure!(
+        node.children_pos.is_some(),
+        "A window-rule needs a children block"
+    );
+    node_range(text, node)
+}
+
+fn node_range(text: &str, node: &Node) -> Result<Range<usize>> {
+    let name_start = byte_offset(text, node.pos)?;
+    let mut end = None;
+    if let Some(open) = node.children_pos {
+        let open = byte_offset(text, open)?;
+        // Probe with the production parser rather than implementing a second
+        // lexer for raw strings, literal Windows paths and nested comments.
+        for (offset, _) in text[open..].match_indices('}') {
+            let candidate_end = open + offset + 1;
+            if let Ok(parsed) = kdl::parse(&text[name_start..candidate_end]) {
+                if parsed.nodes.len() == 1 {
+                    end = Some(candidate_end);
+                    break;
+                }
+            }
+        }
+    } else {
+        // Stop exactly after the last value, leaving trailing comments, spaces,
+        // semicolons and line endings outside the owned property edit.
+        for (offset, character) in text[name_start..].char_indices() {
+            let candidate_end = name_start + offset + character.len_utf8();
+            if let Ok(parsed) = kdl::parse(&text[name_start..candidate_end]) {
+                if parsed.nodes.len() == 1 && same_leaf(&parsed.nodes[0], node) {
+                    end = Some(candidate_end);
+                    break;
+                }
             }
         }
     }
-    bail!("Cannot determine the end of the selected window rule")
+    let end = end.context("Cannot determine the end of the selected config node")?;
+    let mut start = name_start;
+    if node.ty.is_some() {
+        start = text[..name_start]
+            .rmatch_indices('(')
+            .find_map(|(offset, _)| {
+                let parsed = kdl::parse(&text[offset..end]).ok()?;
+                (parsed.nodes.len() == 1
+                    && parsed.nodes[0].name == node.name
+                    && parsed.nodes[0].ty == node.ty)
+                    .then_some(offset)
+            })
+            .context("Cannot determine the start of the node's type annotation")?;
+    }
+    Ok(start..end)
+}
+
+fn same_leaf(candidate: &Node, actual: &Node) -> bool {
+    let same_value =
+        |left: &kdl::Value, right: &kdl::Value| left.scalar == right.scalar && left.ty == right.ty;
+    candidate.name == actual.name
+        && candidate.children.is_none()
+        && candidate.args.len() == actual.args.len()
+        && candidate
+            .args
+            .iter()
+            .zip(&actual.args)
+            .all(|(left, right)| same_value(left, right))
+        && candidate.props.len() == actual.props.len()
+        && candidate
+            .props
+            .iter()
+            .zip(&actual.props)
+            .all(|(left, right)| left.key == right.key && same_value(&left.value, &right.value))
 }
 
 fn rule_summary(node: &Node) -> String {
@@ -930,6 +1092,7 @@ mod tests {
             "input { focus-delay-ms -20 }",
             "layout { mystery 3 }",
             "layout { gaps 20 }\nlayout { gaps 30 }",
+            "layout { gaps 20 }\nwindow-rule { open-floating true }\nlayout { gaps 30 }",
             "window-rule { match app-id=\"(\" }",
             "layout { gaps 20",
             "}\nlayout { gaps 20 }",
@@ -1080,6 +1243,131 @@ mod tests {
             )
             .unwrap();
         assert_eq!(document.config.window_rules[0].open_floating, Some(false));
+    }
+
+    #[test]
+    fn mixed_fragments_keep_new_rules_root_editable_in_effective_source_order() {
+        // A whole mixed fragment include hides created rules from Applications; regrouping includes reorders rules.
+        let original =
+            "layout { gaps 10 }\nwindow-rule { match app-id=\"existing\"; opacity 0.5 }\n";
+        let fixture = Fixture::new(original);
+        let external = "window-rule { match app-id=\"external\"; open-floating true }\n";
+        fixture.write("external.kdl", external);
+        let mut document = SettingsDocument::load(&fixture.root).unwrap();
+
+        document
+            .save_changes(
+                concat!(
+                    "window-rule { match app-id=\"before\"; open-floating true }\n",
+                    "layout { inner-gaps 29 }\n",
+                    "include \"external.kdl\"\n",
+                    "window-rule { match app-id=\"after\"; open-floating true }\n",
+                    "input { mod-key \"super\" }\n"
+                ),
+                &[],
+            )
+            .unwrap();
+
+        assert!(fs::read(&fixture.root)
+            .unwrap()
+            .starts_with(original.as_bytes()));
+        let root_rules = document.root_rules().unwrap();
+        assert_eq!(root_rules.len(), 3);
+        assert!(root_rules[1].summary.contains("before"));
+        assert!(root_rules[2].summary.contains("after"));
+        assert_eq!(document.config.layout.inner_gaps, 29.0);
+        assert_eq!(document.config.input.mod_key, "super");
+        assert_eq!(document.config.window_rules.len(), 4);
+        document
+            .replace_root_rule(
+                2,
+                "window-rule { match app-id=\"after\"; open-floating false }",
+            )
+            .unwrap();
+        assert_eq!(document.config.window_rules[1].open_floating, Some(true));
+        assert_eq!(document.config.window_rules[2].open_floating, Some(true));
+        assert_eq!(document.config.window_rules[3].open_floating, Some(false));
+        assert_eq!(
+            fs::read(fixture.dir.join("external.kdl")).unwrap(),
+            external.as_bytes()
+        );
+    }
+
+    #[test]
+    fn common_rule_patching_preserves_matches_advanced_properties_and_neighboring_comments() {
+        // Rebuilding a common rule from three UI fields discards advanced matching, effects, and comments.
+        let raw = concat!(
+            "(custom)window-rule {\r\n",
+            "    match app-id=r#\"^\u{5de5}\u{5177}$\"#; // keep match\r\n",
+            "    exclude title=\"Private\"; // keep exclude\r\n",
+            "    /* advanced } { */ opacity 0.77\r\n",
+            "    (owned)open-floating false // keep floating explanation\r\n",
+            "    open-on-workspace \"old\" // keep placement explanation\r\n",
+            "    default-column-width { fixed 640 } // keep width explanation\r\n",
+            "    min-width 300\r\n",
+            "}"
+        );
+        let fixture = Fixture::new(format!(
+            "// header\r\n{raw}\r\n// neighbor\r\nwindow-rule {{ opacity 0.4 }}\r\n"
+        ));
+        let mut document = SettingsDocument::load(&fixture.root).unwrap();
+
+        let updated = update_rule_properties(raw, "open-floating true\nopen-on-workspace \"chat\"\ndefault-column-width { proportion 0.6 }\n").unwrap();
+
+        for kept in [
+            "(custom)window-rule",
+            "match app-id=r#\"^\u{5de5}\u{5177}$\"#; // keep match\r\n",
+            "exclude title=\"Private\"; // keep exclude\r\n",
+            "/* advanced } { */ opacity 0.77\r\n",
+            "// keep floating explanation\r\n",
+            "// keep placement explanation\r\n",
+            "// keep width explanation\r\n",
+            "min-width 300\r\n",
+        ] {
+            assert!(updated.contains(kept), "lost {kept:?}: {updated}");
+        }
+        document.replace_root_rule(0, &updated).unwrap();
+        let rule = &document.config.window_rules[0];
+        assert_eq!(rule.open_floating, Some(true));
+        assert_eq!(rule.open_on_workspace.as_deref(), Some("chat"));
+        assert_eq!(
+            rule.default_column_width,
+            Some(Some(crate::config::SizeSpec::Proportion(0.6)))
+        );
+        assert_eq!(rule.opacity, Some(0.77));
+        assert_eq!(rule.min_width, Some(300));
+        assert!(document
+            .text()
+            .starts_with("// header\r\n(custom)window-rule"));
+        assert!(document
+            .text()
+            .ends_with("\r\n// neighbor\r\nwindow-rule { opacity 0.4 }\r\n"));
+    }
+
+    #[test]
+    fn common_rule_patching_can_clear_owned_properties_and_rejects_unowned_edits() {
+        // Empty/inherit fields must remove old common values; unsupported field fragments must not mutate advanced source.
+        let raw = "window-rule { match app-id=\"keep\"; open-floating true; open-on-workspace \"old\"; default-column-width { fixed 640 }; opacity 0.7 }";
+        let cleared = update_rule_properties(raw, "").unwrap();
+        let fixture = Fixture::new(&cleared);
+        let document = SettingsDocument::load(&fixture.root).unwrap();
+        let rule = &document.config.window_rules[0];
+        assert_eq!(rule.open_floating, None);
+        assert_eq!(rule.open_on_workspace, None);
+        assert_eq!(rule.default_column_width, None);
+        assert_eq!(rule.opacity, Some(0.7));
+        for unowned in [
+            "opacity 0.1",
+            "match app-id=\"changed\"",
+            "include \"other.kdl\"",
+            "open-floating maybe",
+            "default-column-width { fixed \"wide\" }",
+        ] {
+            assert!(
+                update_rule_properties(raw, unowned).is_err(),
+                "accepted {unowned}"
+            );
+        }
     }
 
     #[test]
