@@ -1,14 +1,16 @@
 # Wiri as a first-class Windows app
 
-Date: 2026-11-11. Status: proposal for review; no implementation or installation performed.
+Date: 2026-11-11. Status: approved, implemented and installed locally. The subsequent system-theme and compact-Home request is specified in `2026-11-11-system-theme-home.md`; qualification and installation evidence is in `docs/NATIVE-SETTINGS-VERIFICATION.md`.
 
 ## Intent
 
 Make the existing Wiri window manager easy to find, install, configure, diagnose, and remove on the owner's Windows laptop. Follow Desktop Islands' native settings and Save/Revert behavior, and Hookshot's clear separation between release delivery and runtime settings. Preserve Wiri's small background footprint.
 
-The owner asked for a first-class setup and configuration UI. The native Rust approach and the milestone boundaries below are recommendations, not yet confirmed preferences.
+The owner asked for a first-class setup and configuration UI and authorized implementation with “do it.” The native Rust approach and delivery boundaries below were implemented in an isolated worktree.
 
-## Verified installation
+## Pre-migration installation audit
+
+These paths describe the verified original installation. The delivered app is now at `%LOCALAPPDATA%\Programs\Wiri`, with Start Menu and Installed Apps registration; the existing Roaming configuration stays in place.
 
 - Host: LAPTOP-14OMS4SA, Windows ARM64. Both installed PE binaries are ARM64.
 - Daemon: `C:\Users\kalli\.local\bin\wiri.exe`.

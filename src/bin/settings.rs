@@ -1,10 +1,18 @@
 //! On-demand native Windows settings. No console or background manager starts on open.
 #![windows_subsystem = "windows"]
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 use windows::core::PCWSTR;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+enum PreviewTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
 
 #[derive(Parser)]
 #[command(name = "wiri-settings", version, about = "Wiri native settings")]
@@ -25,6 +33,9 @@ struct Args {
     width: i32,
     #[arg(long, default_value_t = 760)]
     height: i32,
+    /// Appearance override for native previews; normally follows Windows.
+    #[arg(long, value_enum, default_value = "system")]
+    theme: PreviewTheme,
     /// Exercise the real controls using an isolated configuration fixture.
     #[arg(long)]
     self_test: Option<PathBuf>,
@@ -71,6 +82,11 @@ fn main() {
             dpi: args.dpi,
             width: args.width,
             height: args.height,
+            appearance: match args.theme {
+                PreviewTheme::System => wiri::settings::theme::Appearance::System,
+                PreviewTheme::Light => wiri::settings::theme::Appearance::Light,
+                PreviewTheme::Dark => wiri::settings::theme::Appearance::Dark,
+            },
         })
     })();
     if let Err(error) = result {
