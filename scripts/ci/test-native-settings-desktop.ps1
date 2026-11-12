@@ -587,7 +587,20 @@ try {
     } while (-not $stopClicked -and $stopWatch.ElapsedMilliseconds -lt 15000)
     Assert ($stopClicked) 'The native Home Stop Wiri button did not become enabled for the matching owned daemon.'
     $result['stop_method'] = 'native Home Stop Wiri button and production controller'
-    Assert ($daemon.Wait(15000)) 'The owned daemon did not exit after clicking native Stop Wiri.'
+    $daemonExitedAfterStop = $daemon.Wait(15000)
+    $result['daemon_exited_after_native_stop'] = $daemonExitedAfterStop
+    if (-not $daemonExitedAfterStop) {
+        # Preserve the failed Home/controller state before finally's guarded
+        # Quit fallback changes it. Captures still target only the owned HWND.
+        try {
+            [IO.File]::WriteAllText((Join-Path $root '04-native-stop-failed.txt'), $session.Text($settingsWindow))
+            $session.Capture($settingsWindow, (Join-Path $root '04-native-stop-failed.png'))
+        } catch { $result['stop_failure_capture_error'] = $_.Exception.ToString() }
+        try {
+            Read-Status $daemon | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '04-native-stop-failed-status.json') -Encoding UTF8
+        } catch { $result['stop_failure_status_error'] = $_.Exception.ToString() }
+    }
+    Assert ($daemonExitedAfterStop) 'The owned daemon did not exit after clicking native Stop Wiri.'
     Assert ($daemon.ExitCode -eq 0) "The owned daemon exited with $($daemon.ExitCode)."
     $stopWatch.Restart()
     do {
