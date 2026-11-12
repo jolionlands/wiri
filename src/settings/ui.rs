@@ -1278,6 +1278,23 @@ impl App {
         set_text(self.status_label, &self.status);
         let _ = EnableWindow(self.save_button, self.document.is_some() && !self.busy);
         let _ = EnableWindow(self.refresh_button, !self.busy);
+        for (id, enabled) in [
+            (
+                START,
+                !self.busy && self.snapshot.stopped && !self.offline && self.document.is_some(),
+            ),
+            (
+                STOP,
+                !self.busy && self.snapshot.compatible && !self.offline,
+            ),
+        ] {
+            if let Some(control) = self.controls.get(&id) {
+                let _ = EnableWindow(*control, enabled);
+                // Enabling owner-drawn controls can paint synchronously while
+                // state is borrowed. Always queue a paint after dispatch too.
+                let _ = InvalidateRect(*control, None, true);
+            }
+        }
         set_text(
             self.hwnd,
             if self.dirty() {
@@ -2494,6 +2511,39 @@ pub fn self_test(out: &Path) -> Result<()> {
                 .any(|c| text(c.hwnd).contains(&config.display().to_string())),
             "Home exposes the full technical configuration path"
         );
+        let busy_probe = Window::create(&options, true)?;
+        let (commands, _received) = mpsc::channel();
+        let (answers, replies) = mpsc::channel();
+        {
+            let mut app = busy_probe.state.borrow_mut();
+            app.offline = false;
+            app.snapshot.compatible = true;
+            app.snapshot.stopped = false;
+            app.worker = Some(Worker {
+                tx: commands,
+                rx: replies,
+                thread: std::thread::spawn(|| {}),
+            });
+            app.build_page()?;
+            app.queue(Work::Refresh);
+        }
+        ensure!(
+            !IsWindowEnabled(busy_probe.state.borrow().controls[&STOP]).as_bool(),
+            "Stop appears enabled while a pending refresh would silently ignore its click"
+        );
+        answers.send(Reply {
+            status: String::new(),
+            snapshot: RuntimeSnapshot {
+                compatible: true,
+                ..Default::default()
+            },
+        })?;
+        SendMessageW(busy_probe.hwnd(), WORKER_REPLY, WPARAM(0), LPARAM(0));
+        ensure!(
+            IsWindowEnabled(busy_probe.state.borrow().controls[&STOP]).as_bool(),
+            "Stop did not become available after the matching refresh completed"
+        );
+        drop(busy_probe);
         for (id, page) in [
             (GO_LAYOUT, 1),
             (GO_SHORTCUTS, 2),
@@ -2861,7 +2911,7 @@ pub fn self_test(out: &Path) -> Result<()> {
         std::fs::write(
             out.join("result.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"passed":true,"native_controls":true,"checks":["compact Home configuration links and concise content","live light/dark/system themes preserve draft fields","captionless ownerdraw surfaces render without callback exceptions","draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics","direct and caption closing end message loop","worker reply during close question retains draft"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
+                &serde_json::json!({"passed":true,"native_controls":true,"checks":["lifecycle buttons disable during refresh and recover after reply","compact Home configuration links and concise content","live light/dark/system themes preserve draft fields","captionless ownerdraw surfaces render without callback exceptions","draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics","direct and caption closing end message loop","worker reply during close question retains draft"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
             )?,
         )?;
         Ok(())
