@@ -1987,6 +1987,7 @@ unsafe extern "system" fn combo_proc(
     if dc.is_invalid() {
         return result;
     }
+    let saved = SaveDC(dc);
     let mut info = COMBOBOXINFO {
         cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
         ..Default::default()
@@ -2017,6 +2018,7 @@ unsafe extern "system" fn combo_proc(
             FrameRect(dc, &rect, border.0);
         }
     }
+    let _ = RestoreDC(dc, saved);
     if msg == WM_PAINT {
         ReleaseDC(hwnd, dc);
     }
