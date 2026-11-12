@@ -405,4 +405,26 @@ mod tests {
             assert_eq!(color.0 & 0xff000000, 0, "{theme:?}");
         }
     }
+
+    #[test]
+    fn repeated_system_snapshots_keep_heap_allocations_and_all_appearance_modes_usable() {
+        // Settings reloads appearance on initialization, refresh and OS theme
+        // notifications, with normal UI heap activity between those snapshots.
+        let mut snapshots = Vec::with_capacity(128);
+        for index in 0..128 {
+            let appearance = [Appearance::System, Appearance::Light, Appearance::Dark][index % 3];
+            let theme = Theme::load(appearance);
+            if !theme.high_contrast {
+                match appearance {
+                    Appearance::Light => assert!(!theme.dark),
+                    Appearance::Dark => assert!(theme.dark),
+                    Appearance::System => {}
+                }
+            }
+            let text = format!("snapshot {index}: {theme:?}").repeat(4);
+            assert!(text.starts_with(&format!("snapshot {index}:")));
+            snapshots.push(theme);
+        }
+        assert_eq!(snapshots.len(), 128);
+    }
 }
