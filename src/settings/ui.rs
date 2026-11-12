@@ -1088,7 +1088,7 @@ impl App {
             reference
                 .lines()
                 .filter(|line| !line.trim().is_empty())
-                .take(6)
+                .take(5)
                 .collect::<Vec<_>>()
                 .join("\r\n")
         } else {
