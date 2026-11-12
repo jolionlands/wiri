@@ -299,6 +299,38 @@ impl KeyboardEngine {
         decision
     }
 
+    pub fn event_for_surface(
+        &mut self,
+        vk: u32,
+        pressed: bool,
+        now: Instant,
+        event_ms: u32,
+        settings: bool,
+    ) -> Decision {
+        if settings {
+            Decision {
+                consume: self.modal_event(vk, pressed),
+                ..Decision::default()
+            }
+        } else {
+            self.event_at(vk, pressed, now, event_ms)
+        }
+    }
+
+    pub fn fallback_for_surface(
+        &mut self,
+        key: (u32, u32),
+        repeat: bool,
+        now: Instant,
+        settings: bool,
+    ) -> Option<Action> {
+        if settings {
+            None
+        } else {
+            self.fallback(key, repeat, now)
+        }
+    }
+
     fn event_inner(&mut self, vk: u32, pressed: bool, now: Instant) -> Decision {
         let Some(slot) = self.down.get_mut(vk as usize) else {
             return Decision::default();
@@ -512,6 +544,26 @@ mod tests {
         assert_eq!(e.modifiers(), 4);
         e.modal_event(0xA0, false);
         assert_eq!(e.modifiers(), 0);
+    }
+
+    #[test]
+    fn settings_input_passes_bound_shortcuts_and_retires_preexisting_capture() {
+        let mut e = engine(BindOptions {
+            allow_inhibiting: false,
+            ..Default::default()
+        });
+        let t = Instant::now();
+        e.event_for_surface(0x5b, true, t, 0, true);
+        let d = e.event_for_surface(0x54, true, t, 0, true);
+        assert!(!d.consume && d.action.is_none());
+        assert!(e.fallback_for_surface((8, 0x54), false, t, true).is_none());
+        e.event_for_surface(0x54, false, t, 0, true);
+        e.event_for_surface(0x5b, false, t, 0, true);
+        e.event(0x5b, true, t);
+        assert!(e.event(0x54, true, t).consume);
+        let release = e.event_for_surface(0x54, false, t, 0, true);
+        assert!(release.consume && release.action.is_none());
+        assert!(!e.event_for_surface(0x54, false, t, 0, true).consume);
     }
     #[test]
     fn modal_unbound_down_cannot_turn_into_a_binding_on_repeat() {

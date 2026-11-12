@@ -539,6 +539,7 @@ pub struct SkipFacts {
 
 /// Window classes that are never managed.  Compared case-insensitively.
 const SKIP_CLASSES: &[&str] = &[
+    "WiriSettingsWindow",
     "Progman",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
@@ -551,6 +552,24 @@ const SKIP_CLASSES: &[&str] = &[
     // Hidden helper window every console session owns.
     "PseudoConsoleWindow",
 ];
+
+/// Include owned dialogs, whose keyboard input belongs to Settings as well.
+pub fn foreground_is_settings() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER,
+    };
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_invalid() {
+            return false;
+        }
+        let root = GetAncestor(foreground, GA_ROOTOWNER);
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(if root.is_invalid() { foreground } else { root }, &mut name);
+        String::from_utf16_lossy(&name[..n.max(0) as usize])
+            .eq_ignore_ascii_case("WiriSettingsWindow")
+    }
+}
 
 /// Decide whether a window must be left alone.  Returns the reason when it
 /// must, `None` when it may be tiled.
@@ -1050,5 +1069,12 @@ mod tests {
         let mut f = normal_window();
         f.class_name = "CASCADIA_HOSTING_WINDOW_CLASS".to_string();
         assert_eq!(classify_skip(&f), None);
+    }
+
+    #[test]
+    fn settings_companion_is_never_tiled() {
+        let mut facts = normal_window();
+        facts.class_name = "WiriSettingsWindow".into();
+        assert!(classify_skip(&facts).is_some());
     }
 }

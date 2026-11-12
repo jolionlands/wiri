@@ -140,7 +140,7 @@ pub fn key_event(vk: u32, down: bool, up: bool, foreground: isize) -> bool {
 /// A higher-priority modal UI swallowed this event. Still track physical
 /// modifiers (and complete any previously suppressed key-up), but never open
 /// the switcher or treat a dismissed-overlay key as application input.
-pub fn consumed_key_event(vk: u32, down: bool, up: bool) {
+pub fn consumed_key_event(vk: u32, down: bool, up: bool) -> bool {
     let snapshot = SNAPSHOT.read().clone();
     let connected = super::dispatch::is_initialized();
     let mut keys = KEYS.lock();
@@ -150,6 +150,7 @@ pub fn consumed_key_event(vk: u32, down: bool, up: bool) {
             ACTIVE.store(false, Ordering::Release);
         }
     }
+    decision.consume
 }
 
 #[derive(Debug, Clone, Copy)]
