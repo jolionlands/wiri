@@ -163,8 +163,11 @@ public sealed class WiriNativeDesktop : IDisposable {
         Dictionary<string,string> variables = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach (DictionaryEntry item in Environment.GetEnvironmentVariables()) variables[(string)item.Key] = (string)item.Value;
         foreach (DictionaryEntry item in overrides) {
-            if (item.Value == null) variables.Remove((string)item.Key);
-            else variables[(string)item.Key] = (string)item.Value;
+            // PowerShell can wrap pipeline-produced strings in PSObject even
+            // inside a Hashtable passed through the IDictionary boundary.
+            string key = Convert.ToString(item.Key);
+            if (item.Value == null) variables.Remove(key);
+            else variables[key] = Convert.ToString(item.Value);
         }
         List<string> keys = new List<string>(variables.Keys); keys.Sort(StringComparer.OrdinalIgnoreCase);
         StringBuilder block = new StringBuilder();
@@ -233,6 +236,11 @@ public sealed class WiriNativeDesktop : IDisposable {
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+    public bool WindowExists(WiriOwnedProcess process, IntPtr window) {
+        if (!owned.Contains(process)) throw new InvalidOperationException("Process is not retained by this fixture.");
+        uint id; GetWindowThreadProcessId(window, out id);
+        return process.Alive && IsWindow(window) && id == process.Id;
     }
     private static UIntPtr Message(IntPtr window, uint message, IntPtr wParam, IntPtr lParam) {
         UIntPtr result;
@@ -517,7 +525,10 @@ try {
     $result['first_launch_config'] = $defaultConfig
     $result['first_launch_config_sha256'] = (Get-FileHash -LiteralPath $defaultConfig).Hash
     $session.CloseWindow($firstWindow)
-    Assert ($firstSettings.Wait(10000)) 'First-launch Settings did not exit after closing its window.'
+    $firstExited = $firstSettings.Wait(10000)
+    $result['first_launch_process_exited_after_close'] = $firstExited
+    $result['first_launch_window_exists_after_close'] = $session.WindowExists($firstSettings, $firstWindow)
+    Assert ($firstExited) 'First-launch Settings did not exit after closing its window.'
     Assert ($firstSettings.ExitCode -eq 0) 'First-launch Settings did not exit cleanly.'
     $result.observed += 'First launch without config selectors created a valid fixture Roaming config and left both daemon pipes absent; closing its window ended its process.'
 
@@ -596,7 +607,10 @@ try {
     $result.observed += 'The real native Stop Wiri button/controller observed graceful daemon exit; the fixture pipe disappeared and the managed witness application and its window stayed alive.'
 
     $session.CloseWindow($settingsWindow)
-    Assert ($settings.Wait(10000)) 'Native Settings did not exit after closing its window.'
+    $settingsExited = $settings.Wait(10000)
+    $result['settings_process_exited_after_close'] = $settingsExited
+    $result['settings_window_exists_after_close'] = $session.WindowExists($settings, $settingsWindow)
+    Assert ($settingsExited) 'Native Settings did not exit after closing its window.'
     Assert ($settings.ExitCode -eq 0) "Native Settings exited with $($settings.ExitCode)."
     Assert ([WiriNativeDesktop]::PipeAbsent($pipe)) 'Closing Settings unexpectedly created a fixture daemon.'
     $session.CloseWindow($witnessWindow)
