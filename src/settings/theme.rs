@@ -5,7 +5,7 @@ use std::mem::size_of;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{LocalFree, BOOL, COLORREF, ERROR_SUCCESS, HLOCAL, HWND},
+        Foundation::{BOOL, COLORREF, ERROR_SUCCESS, HWND},
         Graphics::{
             Dwm::{
                 DwmGetColorizationColor, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
@@ -199,10 +199,10 @@ fn high_contrast_colors() -> Option<SystemColors> {
             Default::default(),
         )
         .ok()?;
-        // The documented scheme buffer is system-allocated; we only need flags.
-        if !settings.lpszDefaultScheme.is_null() {
-            let _ = LocalFree(HLOCAL(settings.lpszDefaultScheme.0.cast()));
-        }
+        // lpszDefaultScheme is borrowed. Microsoft's WinForms implementation
+        // corrects the HIGHCONTRASTW docs: Windows retains this stable pointer,
+        // so callers must not free it. We only inspect the flags.
+        // https://github.com/dotnet/winforms/blob/main/src/System.Private.Windows.Core/src/Windows/Win32/PInvokeCore.SystemParametersInfo.cs#L44-L45
         settings
             .dwFlags
             .contains(HCF_HIGHCONTRASTON)
@@ -426,5 +426,32 @@ mod tests {
             snapshots.push(theme);
         }
         assert_eq!(snapshots.len(), 128);
+    }
+
+    #[test]
+    fn high_contrast_scheme_pointer_is_stable_across_borrowed_snapshots() {
+        // Observe the OS-owned identity without dereferencing or freeing it.
+        // A pointer being heap-valid does not transfer ownership to the caller.
+        let query_pointer = || {
+            let mut settings = HIGHCONTRASTW {
+                cbSize: size_of::<HIGHCONTRASTW>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                SystemParametersInfoW(
+                    SPI_GETHIGHCONTRAST,
+                    settings.cbSize,
+                    Some((&mut settings as *mut HIGHCONTRASTW).cast()),
+                    Default::default(),
+                )
+                .unwrap();
+            }
+            settings.lpszDefaultScheme
+        };
+        let original = query_pointer();
+        for _ in 0..16 {
+            let _snapshot = Theme::load(Appearance::System);
+            assert_eq!(query_pointer(), original);
+        }
     }
 }
