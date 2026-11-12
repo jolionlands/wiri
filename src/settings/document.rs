@@ -23,6 +23,8 @@ use crate::config::Config;
 pub struct SettingsDocument {
     pub path: PathBuf,
     pub config: Config,
+    /// Non-fatal decoder findings, with their source file, line and column.
+    pub warnings: Vec<String>,
     text: String,
     encoding: Encoding,
     root: Fingerprint,
@@ -109,9 +111,11 @@ impl SettingsDocument {
         );
         let (decoded, includes) = validate_stable(&path, &text)?;
         root.require_unchanged()?;
+        let warnings = located_warnings(&path, &decoded);
         Ok(Self {
             path,
             config: decoded.config,
+            warnings,
             text,
             encoding,
             root,
@@ -364,6 +368,7 @@ impl SettingsDocument {
                 backup.path.display()
             )
         })?;
+        self.warnings = located_warnings(&self.path, &decoded);
         self.config = decoded.config;
         self.text = candidate;
         self.root.bytes = Some(bytes);
@@ -808,6 +813,16 @@ impl Fingerprint {
     }
 }
 
+fn located_warnings(path: &Path, decoded: &Decoded) -> Vec<String> {
+    let label = path.display().to_string();
+    decoded
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == ValidationSeverity::Warning)
+        .map(|issue| issue.located(&label))
+        .collect()
+}
+
 fn validate(path: &Path, text: &str) -> Result<Decoded> {
     let label = path.display().to_string();
     let decoded = decode::decode_text(text, &label, path.parent());
@@ -895,6 +910,53 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.dir).unwrap();
         }
+    }
+
+    #[test]
+    fn warnings_keep_root_and_include_locations_and_refresh_after_successful_saves() {
+        // A valid configuration can still contain Windows-unapplied options that
+        // Settings must explain without hiding them after an unrelated save.
+        let fixture =
+            Fixture::new("input {\n    mouse { scroll-button 99; }\n}\ninclude \"extra.kdl\"\n");
+        let included = fixture.write(
+            "extra.kdl",
+            "input {\n    touchpad { scroll-button 100; }\n}\n",
+        );
+        let mut document = SettingsDocument::load(&fixture.root).unwrap();
+
+        assert_eq!(document.warnings.len(), 2, "{:?}", document.warnings);
+        for (path, position) in [(&fixture.root, "2:13"), (&included, "2:16")] {
+            let prefix = format!("{}:{position}: warning: scroll-button", path.display());
+            assert!(
+                document
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.starts_with(&prefix) && warning.contains("unsupported")),
+                "Missing {prefix}: {:?}",
+                document.warnings
+            );
+        }
+        let loaded_warnings = document.warnings.clone();
+
+        document
+            .save_fragment("layout { inner-gaps 33 }\n")
+            .unwrap();
+        assert_eq!(document.warnings, loaded_warnings);
+        assert_eq!(document.config.layout.inner_gaps, 33.0);
+
+        document
+            .save_fragment("input { trackpoint { scroll-button 101; } }\n")
+            .unwrap();
+        assert_eq!(document.warnings.len(), 3, "{:?}", document.warnings);
+        assert!(document.warnings.iter().any(|warning| {
+            warning.contains(".wiri-settings-")
+                && warning.contains(": warning: scroll-button")
+                && warning.contains("unsupported")
+        }));
+        assert_eq!(
+            document.warnings,
+            SettingsDocument::load(&fixture.root).unwrap().warnings
+        );
     }
 
     #[test]
