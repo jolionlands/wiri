@@ -1598,10 +1598,69 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
+unsafe fn close_with_prompt(
+    hwnd: HWND,
+    state: &RefCell<App>,
+    prompt: impl FnOnce(&str) -> MESSAGEBOX_RESULT,
+) -> Result<()> {
+    let (dirty, unfinished) = {
+        let mut app = state
+            .try_borrow_mut()
+            .context("Settings is handling another message")?;
+        app.capture();
+        (app.dirty(), app.unstaged_forms())
+    };
+    // MessageBox runs a nested message loop. No state borrow may span it:
+    // the IPC worker can finish and notify this window while it is open.
+    let answer = if dirty {
+        prompt(if unfinished {
+            "Save your changes before closing?\n\nUnfinished shortcut or rule forms must be staged first. Choose Cancel to stage them, or No to discard all changes."
+        } else {
+            "Save your changes before closing?"
+        })
+    } else {
+        IDNO
+    };
+    if answer == IDYES {
+        let mut app = state
+            .try_borrow_mut()
+            .context("Settings is handling another message")?;
+        app.save()?;
+        if app.dirty() {
+            return Ok(());
+        }
+    }
+    // DestroyWindow synchronously sends WM_DESTROY; release state first.
+    if answer != IDCANCEL {
+        DestroyWindow(hwnd)?;
+    }
+    Ok(())
+}
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Destruction needs no App state, including cleanup after state detachment.
+    if msg == WM_DESTROY {
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<App>;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if msg == WM_CLOSE {
+        if let Err(error) = close_with_prompt(hwnd, &*ptr, |question| {
+            MessageBoxW(
+                hwnd,
+                PCWSTR(wide(question).as_ptr()),
+                w!("Wiri Settings"),
+                MB_YESNOCANCEL | MB_ICONQUESTION,
+            )
+        }) {
+            if let Ok(mut app) = (*ptr).try_borrow_mut() {
+                app.status = format!("{error:#}");
+                app.update_status();
+            }
+        }
+        return LRESULT(0);
     }
     // Child controls send synchronous notifications while they are built. A
     // guarded borrow prevents mutable aliasing when Windows re-enters this code.
@@ -1729,43 +1788,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             m.ptMinTrackSize.y = app.scale(540);
             Ok(())
         }
-        WM_CLOSE => {
-            app.capture();
-            let answer = if app.dirty() {
-                let question = if app.unstaged_forms() {
-                    "Save your changes before closing?\n\nUnfinished shortcut or rule forms must be staged first. Choose Cancel to stage them, or No to discard all changes."
-                } else {
-                    "Save your changes before closing?"
-                };
-                MessageBoxW(
-                    hwnd,
-                    PCWSTR(wide(question).as_ptr()),
-                    w!("Wiri Settings"),
-                    MB_YESNOCANCEL | MB_ICONQUESTION,
-                )
-            } else {
-                IDNO
-            };
-            if answer == IDYES {
-                if let Err(e) = app.save() {
-                    app.status = format!("{e:#}");
-                    app.update_status();
-                    return LRESULT(0);
-                }
-                if app.dirty() {
-                    return LRESULT(0);
-                }
-            }
-            if answer != IDCANCEL {
-                let _ = DestroyWindow(hwnd);
-            }
-            Ok(())
+        _ => {
+            // Default processing can synchronously reenter this procedure
+            // (SC_CLOSE -> WM_CLOSE, WINDOWPOSCHANGED -> WM_SIZE).
+            drop(app);
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            Ok(())
-        }
-        _ => return DefWindowProcW(hwnd, msg, wp, lp),
     };
     if let Err(e) = result {
         app.status = format!("{e:#}");
@@ -1825,14 +1853,13 @@ impl Window {
             (&*state as *const RefCell<App>) as isize,
         );
         state.borrow_mut().hwnd = hwnd;
-        let result = state.borrow_mut().init();
-        if let Err(e) = result {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(hwnd);
-            return Err(e);
-        }
+        // Own cleanup before any initialization or sizing can fail, so no
+        // live HWND can outlast the Box stored in GWLP_USERDATA.
+        let window = Self { state };
+        let result = window.state.borrow_mut().init();
+        result?;
         if o.dpi == 0 {
-            let dpi = state.borrow().dpi as i32;
+            let dpi = window.state.borrow().dpi as i32;
             SetWindowPos(
                 hwnd,
                 None,
@@ -1845,7 +1872,7 @@ impl Window {
         }
         let _ = ShowWindow(hwnd, if offline { SW_SHOWNOACTIVATE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
-        Ok(Self { state })
+        Ok(window)
     }
     fn hwnd(&self) -> HWND {
         self.state.borrow().hwnd
@@ -1892,8 +1919,9 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             let hwnd = self.hwnd();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            if IsWindow(hwnd).as_bool() {
+            let owned_state = (&*self.state as *const RefCell<App>) as isize;
+            if IsWindow(hwnd).as_bool() && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == owned_state {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(hwnd);
             }
             let mut app = self.state.borrow_mut();
@@ -1950,7 +1978,7 @@ pub fn self_test(out: &Path) -> Result<()> {
         std::fs::write(&config,"// Keep this comment.\nlayout { gaps { inner 12; outer 8; }; }\ninclude \"extra.kdl\"\nworkspace \"Work\"\nbinds { Ctrl+Alt+H { focus-column-left; }; }\nwindow-rule { match app-id=\"old.exe\"; opacity 0.8; /* preserve advanced */ open-floating true; }\n")?;
         std::fs::write(
             out.join("extra.kdl"),
-            "input { mod-key \"Super\"; focus-delay-ms 75; }\n",
+            "input { mod-key \"Meta\"; focus-delay-ms 75; }\n",
         )?;
         let options = Options {
             config: config.clone(),
@@ -1969,7 +1997,7 @@ pub fn self_test(out: &Path) -> Result<()> {
             .position(|field| field.key == "mod_key")
             .context("No modifier control")?;
         ensure!(
-            text(window.state.borrow().controls[&(FIELD_BASE + modifier_index)]) == "Super",
+            text(window.state.borrow().controls[&(FIELD_BASE + modifier_index)]) == "meta",
             "A valid configured modifier alias was lost from the choice control"
         );
         window.page(1);
@@ -2007,7 +2035,7 @@ pub fn self_test(out: &Path) -> Result<()> {
         window.field("inner_gaps", "31")?;
         std::fs::write(
             out.join("extra.kdl"),
-            "input { mod-key \"Super\"; focus-delay-ms 99; }\n",
+            "input { mod-key \"Meta\"; focus-delay-ms 99; }\n",
         )?;
         window.send(SAVE, BN_CLICKED as u16);
         ensure!(
@@ -2209,10 +2237,89 @@ pub fn self_test(out: &Path) -> Result<()> {
             "Diagnostics hid a valid-but-unapplied setting warning"
         );
         warning.capture(&out.join("diagnostics-warning-96.bmp"))?;
+        let modal_probe = Window::create(&options, true)?;
+        modal_probe.page(1);
+        modal_probe.field("inner_gaps", "53")?;
+        modal_probe.page(0);
+        let (tx, _commands) = mpsc::channel::<Work>();
+        let (answers, rx) = mpsc::channel();
+        answers.send(Reply {
+            status: "Reply received while close question was open".into(),
+            snapshot: RuntimeSnapshot {
+                stopped: true,
+                ..Default::default()
+            },
+        })?;
+        {
+            let mut app = modal_probe.state.borrow_mut();
+            app.busy = true;
+            app.worker = Some(Worker {
+                tx,
+                rx,
+                thread: std::thread::spawn(|| {}),
+            });
+        }
+        close_with_prompt(modal_probe.hwnd(), &modal_probe.state, |_| {
+            // Exercise the same reentry as a modal dialog's nested loop,
+            // without displaying a test question on the owner's desktop.
+            SendMessageW(modal_probe.hwnd(), WORKER_REPLY, WPARAM(0), LPARAM(0));
+            IDCANCEL
+        })?;
+        ensure!(
+            !modal_probe.state.borrow().busy
+                && modal_probe.state.borrow().draft["inner_gaps"] == "53"
+                && IsWindow(modal_probe.hwnd()).as_bool(),
+            "Canceling the close question lost a worker reply or the unsaved draft"
+        );
+        drop(modal_probe);
+        let drain_messages = || {
+            let mut message = MSG::default();
+            let mut quit = false;
+            for _ in 0..2048 {
+                if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
+                if message.message == WM_QUIT {
+                    quit = true;
+                } else {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            quit
+        };
+        for system_close in [false, true] {
+            let close_probe = Window::create(&options, true)?;
+            ensure!(
+                IsWindow(close_probe.hwnd()).as_bool()
+                    && GetWindowLongPtrW(close_probe.hwnd(), GWLP_USERDATA)
+                        == (&*close_probe.state as *const RefCell<App>) as isize,
+                "The close probe did not own a live native window"
+            );
+            // WM_QUIT is generated at queue idle. Process ordinary messages
+            // as the real run loop does rather than filtering out their paint.
+            drain_messages();
+            SendMessageW(
+                close_probe.hwnd(),
+                if system_close {
+                    WM_SYSCOMMAND
+                } else {
+                    WM_CLOSE
+                },
+                WPARAM(if system_close { SC_CLOSE as usize } else { 0 }),
+                LPARAM(0),
+            );
+            let window_exists = IsWindow(close_probe.hwnd()).as_bool();
+            let quit_posted = drain_messages();
+            ensure!(
+                !window_exists && quit_posted,
+                "Closing the native window did not end its message loop (system_close={system_close}, window_exists={window_exists}, quit_posted={quit_posted})"
+            );
+        }
         std::fs::write(
             out.join("result.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"passed":true,"native_controls":true,"checks":["draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
+                &serde_json::json!({"passed":true,"native_controls":true,"checks":["draft navigation and configured modifier aliases","save/decoder readback","invalid draft retention","revert including unstaged forms","included-file conflict","explicit shortcut replacement","application rule save","friendly selected rule edit preserving advanced content","common-editor selection target and unstaged-form protection","unstaged shortcut protection","mixed-page save keeps new rule editable","own-window captures","compact bounds and keyboard reveal","invalid config retains lifecycle controls","located decoder warnings shown in Diagnostics","direct and caption closing end message loop","worker reply during close question retains draft"],"preview_scales":[96,192],"scale_note":"Authored preview scales; not a physical monitor DPI transition test.","daemon_started":false,"startup_written":false}),
             )?,
         )?;
         Ok(())

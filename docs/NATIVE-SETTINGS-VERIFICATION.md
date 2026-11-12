@@ -66,5 +66,20 @@ updater or publisher signing is implied.
 
 ## Release qualification and installation
 
+The first `d05c147` release candidate exposed a real native close regression:
+WM_CLOSE retained a mutable state borrow across synchronous DestroyWindow, so
+the nested WM_DESTROY could not post WM_QUIT. The window disappeared while its
+process remained alive. The private-desktop harness reproduced this twice
+before any daemon was started (`private-desktop-release-2` and `-3`); cleanup
+used only retained Settings/witness handles. Real PATH/startup stayed unchanged.
+The fix releases borrows before default processing, modal prompting and
+destruction, posts quit without requiring state, and establishes cleanup before
+fallible initialization. Native regressions cover direct/caption close and a
+worker reply during the close question. All 17 native behavior groups passed
+in `ui-reentry-green-3/result.json`; actual captures include common-rule controls
+and located warnings. A separate self-test assertion was corrected to respect the
+production decoder's case normalization, using a valid unlisted `Meta` alias.
+The `d05c147` installer is superseded and must not be used for delivery.
+
 Pending final release build, private desktop qualification and authorized local
 installation. Do not treat the pre-package results as an installation receipt.
