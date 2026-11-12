@@ -91,6 +91,8 @@ public sealed class WiriNativeDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
@@ -249,6 +251,22 @@ public sealed class WiriNativeDesktop : IDisposable {
         RequireOwnedWindow(window); IntPtr refresh = GetDlgItem(window, 103);
         if (refresh == IntPtr.Zero) throw new InvalidOperationException("Settings refresh control was not found.");
         Message(refresh, 0xF5, IntPtr.Zero, IntPtr.Zero);
+    }
+    public bool TryClickStop(IntPtr window) {
+        RequireOwnedWindow(window); IntPtr stop = IntPtr.Zero;
+        // Home controls are children of the native scroll panel, so find the
+        // actual button rather than synthesizing WM_COMMAND on the main window.
+        EnumChildWindows(window, delegate(IntPtr child, IntPtr parameter) {
+            StringBuilder name = new StringBuilder(256); GetClassName(child, name, name.Capacity);
+            if (GetDlgCtrlID(child) == 105 && name.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) stop = child;
+            return true;
+        }, IntPtr.Zero);
+        if (stop == IntPtr.Zero || !IsWindowEnabled(stop)) return false;
+        try {
+            RequireOwnedWindow(stop);
+            Message(stop, 0xF5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK follows the production button/controller route.
+            return true;
+        } catch { if (!IsWindow(stop)) return false; throw; }
     }
     public string Text(IntPtr window) {
         RequireOwnedWindow(window); StringBuilder text = new StringBuilder();
@@ -547,18 +565,35 @@ try {
     Save-SettingsState $session $settingsWindow '03-settings-reloaded' { param($text) $text.Contains("Process $($daemon.Id)") -and $text.Contains($daemonPath) -and $text.Contains($config) }
     $result.observed += 'An OS-owner-checked IPC reload accepted the changed fixture config and advanced config_revision.'
 
-    $null = Read-Status $daemon
-    $quit = [WiriNativeDesktop]::Request($pipe, $daemon.Id, '{"type":"quit"}') | ConvertFrom-Json
-    Assert ($quit.success -eq $true) 'The owned daemon rejected graceful Quit.'
-    Assert ($daemon.Wait(15000)) 'The owned daemon did not exit after graceful Quit.'
+    $session.Navigate($settingsWindow, 0)
+    $session.Refresh($settingsWindow)
+    $stopWatch = [Diagnostics.Stopwatch]::StartNew()
+    $stopClicked = $false
+    do {
+        $null = Read-Status $daemon
+        $stopClicked = $session.TryClickStop($settingsWindow)
+        if (-not $stopClicked) { Start-Sleep -Milliseconds 100 }
+    } while (-not $stopClicked -and $stopWatch.ElapsedMilliseconds -lt 15000)
+    Assert ($stopClicked) 'The native Home Stop Wiri button did not become enabled for the matching owned daemon.'
+    $result['stop_method'] = 'native Home Stop Wiri button and production controller'
+    Assert ($daemon.Wait(15000)) 'The owned daemon did not exit after clicking native Stop Wiri.'
     Assert ($daemon.ExitCode -eq 0) "The owned daemon exited with $($daemon.ExitCode)."
+    $stopWatch.Restart()
+    do {
+        $stopText = $session.Text($settingsWindow)
+        $stopConfirmed = $stopText.Contains('Wiri stopped. Your application windows remain open.')
+        if (-not $stopConfirmed) { Start-Sleep -Milliseconds 100 }
+    } while (-not $stopConfirmed -and $stopWatch.ElapsedMilliseconds -lt 15000)
+    [IO.File]::WriteAllText((Join-Path $root '04-native-stop-controller.txt'), $stopText)
+    $session.Capture($settingsWindow, (Join-Path $root '04-native-stop-controller.png'))
+    Assert ($stopConfirmed) 'The native Stop controller did not report observed graceful process exit.'
     Assert ([WiriNativeDesktop]::PipeAbsent($pipe)) 'The fixture pipe remained after graceful daemon exit.'
     Assert ($witness.Alive) 'The owned witness application exited when the manager stopped.'
     Assert (($session.FindWindow($witness, 'WiriLifecycleWitness')) -ne [IntPtr]::Zero) 'The witness application window did not survive manager shutdown.'
     $session.Capture($witnessWindow, (Join-Path $root '04-witness-after-stop.png'))
     Save-SettingsState $session $settingsWindow '04-settings-stopped-again' { param($text) $text.Contains('Wiri is stopped.') }
     Assert-NoChildren $session
-    $result.observed += 'Graceful daemon shutdown removed the fixture pipe and left the witness application and its window alive.'
+    $result.observed += 'The real native Stop Wiri button/controller observed graceful daemon exit; the fixture pipe disappeared and the managed witness application and its window stayed alive.'
 
     $session.CloseWindow($settingsWindow)
     Assert ($settings.Wait(10000)) 'Native Settings did not exit after closing its window.'
