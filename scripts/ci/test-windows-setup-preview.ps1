@@ -157,6 +157,7 @@ public static class WiriSetupPreview {
     public static void Run(string setup, string root, string output) {
         owned.Clear(); creationOrder.Clear(); audit.Clear();
         setupPath = Path.GetFullPath(setup); temporaryRoot = Path.GetFullPath(Path.Combine(output, "temp"));
+        Directory.CreateDirectory(temporaryRoot);
         IntPtr oldDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
         // A new desktop is never switched onto the owner's visible desktop.
         string desktopName = "WiriSetupPreview-" + Guid.NewGuid().ToString("N");
