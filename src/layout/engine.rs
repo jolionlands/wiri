@@ -7406,6 +7406,16 @@ impl TilingEngine {
         !self.applied_state.is_empty()
     }
 
+    pub fn reapply_after_display_change(&mut self, backend: &BackendHandle) {
+        // Windows can move a tile even when the final work area matches the
+        // previous one. Invalidate positions so the layout writes them again.
+        for state in self.applied_state.values_mut() {
+            state.rect = AppliedState::unset().rect;
+        }
+        self.invalidate_all_native_bounds();
+        self.apply_all(backend);
+    }
+
     /// Re-apply layout to all monitors. Also syncs the urgent-window set from
     /// the WinEvent-driven registry in `backend::hooks` so window rules with
     /// `is-urgent` matchers see the freshest state on every pass.

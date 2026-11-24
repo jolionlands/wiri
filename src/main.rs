@@ -638,6 +638,7 @@ async fn run() -> Result<()> {
         let mut schedule = ReconcileSchedule::starting(std::time::Instant::now());
         loop {
             let due = schedule.deadline();
+            let display_due = handle_evt.display_change_deadline();
             tokio::select! {
                 event = event_rx.recv() => {
                     let Some(event) = event else {
@@ -665,6 +666,16 @@ async fn run() -> Result<()> {
                     let admitted =
                         reconcile_visible_windows(&handle_evt, &engine_clone, &ipc_server_events);
                     schedule.pass_done(std::time::Instant::now(), admitted);
+                }
+                _ = tokio::time::sleep_until(
+                    display_due.map(tokio::time::Instant::from_std)
+                        .unwrap_or_else(tokio::time::Instant::now),
+                ), if display_due.is_some() => {
+                    if let Some(deadline) = display_due.filter(|due| Some(*due) == handle_evt.display_change_deadline()) {
+                        sync_monitors_from_backend(&handle_evt, &engine_clone, &ipc_server_events);
+                        handle_evt.finish_display_change(deadline);
+                        wiri::ipc::notify_state_changed();
+                    }
                 }
             }
         }
@@ -1452,8 +1463,7 @@ fn sync_monitors_from_backend(
             engine.unregister_monitor(&oid);
         }
 
-        engine.invalidate_all_native_bounds();
-        engine.apply_all(handle);
+        engine.reapply_after_display_change(handle);
     }
 
     for monitor in backend_monitors {
@@ -1576,9 +1586,8 @@ fn handle_backend_event(
                 add_window_if_tileable(hwnd, "via restore", handle, engine, ipc_server);
             }
         }
-        BackendEvent::MonitorConnected { .. } | BackendEvent::MonitorDisconnected { .. } => {
-            sync_monitors_from_backend(handle, engine, ipc_server);
-        }
+        // The backend task refreshes all monitors once the notifications settle.
+        BackendEvent::DisplaysChanged => {}
         BackendEvent::ForegroundChanged { hwnd, stamp } => {
             let window_id = WindowId::new(hwnd);
             let was_managed = engine.read().tiled_windows().contains_key(&window_id);
