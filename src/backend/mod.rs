@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -24,6 +25,8 @@ use tracing::{debug, info, warn};
 const SELF_APPLIED_RECENT_MS: u128 = 250;
 /// Stale entries are pruned when older than this (prevents unbounded growth).
 const SELF_APPLIED_PRUNE_MS: u128 = 1000;
+/// Allow Windows to finish repositioning applications and the taskbar after a display change.
+const DISPLAY_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(500);
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
@@ -375,12 +378,7 @@ pub enum BackendEvent {
     WindowHidden {
         hwnd: isize,
     },
-    MonitorConnected {
-        id: u64,
-    },
-    MonitorDisconnected {
-        id: u64,
-    },
+    DisplaysChanged,
     ForegroundChanged {
         hwnd: isize,
         stamp: ForegroundStamp,
@@ -635,6 +633,7 @@ pub struct Backend {
     /// Tracks HWNDs whose position we just set ourselves so that the
     /// EVENT_OBJECT_LOCATIONCHANGE hook can skip the self-triggered event.
     self_applied: Arc<RwLock<HashMap<isize, std::time::Instant>>>,
+    display_change_deadline: Arc<parking_lot::Mutex<Option<Instant>>>,
 }
 
 impl Backend {
@@ -650,6 +649,7 @@ impl Backend {
             winevent_hook: None,
             cbt_hook: None,
             self_applied: Arc::new(RwLock::new(HashMap::new())),
+            display_change_deadline: Arc::new(parking_lot::Mutex::new(None)),
         };
 
         // Enumerate existing monitors
@@ -758,6 +758,7 @@ impl Backend {
             monitors: self.monitors.clone(),
             running: self.running.clone(),
             self_applied: self.self_applied.clone(),
+            display_change_deadline: self.display_change_deadline.clone(),
         }
     }
 
@@ -789,6 +790,7 @@ pub struct BackendHandle {
     /// Self-applied position tracker: hwnd → time of last wiri-issued SetWindowPos.
     /// Shared with the WinEvent hook thread to suppress spurious LOCATIONCHANGE events.
     self_applied: Arc<RwLock<HashMap<isize, std::time::Instant>>>,
+    display_change_deadline: Arc<parking_lot::Mutex<Option<Instant>>>,
 }
 
 impl BackendHandle {
@@ -806,6 +808,7 @@ impl BackendHandle {
             monitors: Arc::new(RwLock::new(HashMap::new())),
             running: Arc::new(parking_lot::Mutex::new(false)),
             self_applied: Arc::new(RwLock::new(HashMap::new())),
+            display_change_deadline: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
@@ -1089,8 +1092,25 @@ impl BackendHandle {
     }
 
     pub fn send_event(&self, event: BackendEvent) {
+        if matches!(event, BackendEvent::DisplaysChanged) {
+            *self.display_change_deadline.lock() =
+                Some(Instant::now() + DISPLAY_CHANGE_QUIET_PERIOD);
+        }
         if let Err(_) = self.event_tx.send(event) {
             debug!("send_event: channel closed (receiver dropped)");
+        }
+    }
+
+    /// Native geometry remains provisional until the display-change layout has been applied.
+    pub fn display_change_deadline(&self) -> Option<Instant> {
+        *self.display_change_deadline.lock()
+    }
+
+    pub fn finish_display_change(&self, applied_deadline: Instant) {
+        let mut deadline = self.display_change_deadline.lock();
+        // A notification that arrived during the layout pass still needs its own refresh.
+        if *deadline == Some(applied_deadline) {
+            *deadline = None;
         }
     }
 

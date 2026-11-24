@@ -949,15 +949,9 @@ impl MessageLoop {
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => {
-                // Monitor hot-plug: re-enumerate monitors and notify the backend
-                // via the static `backend::hooks::set_backend` handle that the
-                // WinEvent thread holds. We synthesise `MonitorConnected` events
-                // for every currently-attached monitor; the main event handler
-                // diffs against the engine's known set, registers new monitors,
-                // and unregisters vanished ones (see `handle_backend_event`).
                 info!("WM_DISPLAYCHANGE received — monitor configuration changed");
-                crate::input::hot_corner::display_changed();
                 crate::backend::hooks::notify_display_change();
+                crate::input::hot_corner::display_changed();
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

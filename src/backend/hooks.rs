@@ -479,23 +479,32 @@ fn detect_size_class_change(backend: &BackendHandle, hwnd: HWND) {
             .map_or(false, |monitor| covers_monitor(frame, monitor.bounds)),
         None => false,
     };
-    let now = SizeClass {
-        zoomed,
-        covers_monitor: covers,
-    };
     let changed = {
         let mut seen = SIZE_CLASS.lock();
-        let previous = seen.insert(hwnd_isize, now);
-        match previous {
-            Some(previous) => previous != now,
-            None => zoomed || covers,
-        }
-    };
-    if changed {
-        backend.send_event(BackendEvent::WindowSizeClassChanged {
-            hwnd: hwnd_isize,
+        // Windows may temporarily size a tiled app to the entire display while the
+        // shell is repositioning windows. Keep the prior coverage through that burst.
+        let covers = if backend.display_change_deadline().is_some() {
+            seen.get(&hwnd_isize)
+                .is_some_and(|prior| prior.covers_monitor)
+        } else {
+            covers
+        };
+        let now = SizeClass {
             zoomed,
             covers_monitor: covers,
+        };
+        let previous = seen.insert(hwnd_isize, now);
+        let changed = match previous {
+            Some(previous) => previous != now,
+            None => zoomed || covers,
+        };
+        changed.then_some(now)
+    };
+    if let Some(now) = changed {
+        backend.send_event(BackendEvent::WindowSizeClassChanged {
+            hwnd: hwnd_isize,
+            zoomed: now.zoomed,
+            covers_monitor: now.covers_monitor,
         });
     }
 }
@@ -614,41 +623,9 @@ pub fn clear_backend() {
     *BACKEND_STORAGE.lock() = None;
 }
 
-/// Re-enumerate displays and emit `MonitorConnected` events for each detected
-/// monitor. Called from the hotkey-window message loop when WM_DISPLAYCHANGE
-/// fires. The main event handler diffs the result against the engine's
-/// registered monitors and adds/removes as needed.
+/// Record the display change before any subsequent window rectangles are interpreted.
 pub fn notify_display_change() {
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC};
-
-    // Snapshot current monitors via EnumDisplayMonitors; each hit emits an event
-    // through the BackendHandle. We don't try to detect which monitor went away
-    // here — the main handler does a diff against the engine's registered set.
-    unsafe extern "system" fn enum_proc(
-        hmonitor: windows::Win32::Graphics::Gdi::HMONITOR,
-        _hdc: HDC,
-        _rect: *mut RECT,
-        _lparam: LPARAM,
-    ) -> BOOL {
-        if let Some(info) = super::MonitorInfo::from_hmonitor(hmonitor) {
-            if let Some(backend) = BACKEND_STORAGE.lock().as_ref() {
-                backend.send_event(BackendEvent::MonitorConnected {
-                    id: info.id.as_u64(),
-                });
-            }
-        }
-        BOOL(1)
-    }
-
-    unsafe {
-        let _ = EnumDisplayMonitors(HDC::default(), None, Some(enum_proc), LPARAM(0));
-    }
-
-    // Also fire a synthetic MonitorDisconnected so the main handler runs its
-    // diff pass and unregisters any monitors that vanished. The event handler
-    // ignores the `id` field on Disconnected (it diffs the full set).
     if let Some(backend) = BACKEND_STORAGE.lock().as_ref() {
-        backend.send_event(BackendEvent::MonitorDisconnected { id: 0 });
+        backend.send_event(BackendEvent::DisplaysChanged);
     }
 }
