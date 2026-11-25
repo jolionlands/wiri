@@ -278,6 +278,7 @@ unsafe extern "system" fn winevent_proc(
         0x8000 => {
             // EVENT_OBJECT_CREATE
             let info = WindowInfo::new(hwnd);
+            track_waiting_for_size(&info);
             backend.send_event(BackendEvent::WindowCreated {
                 hwnd: hwnd.0 as isize,
             });
@@ -289,6 +290,7 @@ unsafe extern "system" fn winevent_proc(
             // Prune LAST_LOCATION entry for closed windows (Bug #6)
             LAST_LOCATION.lock().remove(&hwnd_isize);
             SIZE_CLASS.lock().remove(&hwnd_isize);
+            WAITING_FOR_SIZE.lock().remove(&hwnd_isize);
             // Also drop urgent flag — destroyed windows can't be flashing.
             URGENT_WINDOWS.lock().remove(&hwnd_isize);
             backend.send_event(BackendEvent::WindowDestroyed { hwnd: hwnd_isize });
@@ -308,12 +310,14 @@ unsafe extern "system" fn winevent_proc(
             // created hidden and only now made visible), insert it fresh.
             let hwnd_isize = hwnd.0 as isize;
             let mut info = WindowInfo::new(hwnd);
+            track_waiting_for_size(&info);
             info.is_visible = true;
             backend.update_window(hwnd_isize, info);
             backend.send_event(BackendEvent::WindowShown { hwnd: hwnd_isize });
         }
         EVENT_OBJECT_HIDE => {
             // EVENT_OBJECT_HIDE
+            WAITING_FOR_SIZE.lock().remove(&(hwnd.0 as isize));
             if let Some(mut info) = backend.get_window(hwnd.0 as isize) {
                 info.is_visible = false;
                 backend.update_window(hwnd.0 as isize, info.clone());
@@ -347,6 +351,10 @@ unsafe extern "system" fn winevent_proc(
             // its own is reported at once: the throttle below drops events, and the one that
             // is dropped can be the last of the burst.
             detect_size_class_change(&backend, hwnd);
+
+            // A window may be shown at zero size and set its first usable bounds later,
+            // without another SHOW or NAMECHANGE. The resize throttle must not drop that edge.
+            let size_ready = take_first_usable_size(hwnd);
 
             // Throttle: skip if we processed a location change for this
             // window in the last 200ms. These fire 100s of times per second
@@ -408,6 +416,9 @@ unsafe extern "system" fn winevent_proc(
                     backend.update_window(hwnd_isize, info);
                 }
             }
+            if size_ready {
+                backend.send_event(BackendEvent::WindowSizeReady { hwnd: hwnd_isize });
+            }
         }
         0x800C => {
             // EVENT_OBJECT_NAMECHANGE
@@ -420,6 +431,7 @@ unsafe extern "system" fn winevent_proc(
             let hwnd_isize = hwnd.0 as isize;
             if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(hwnd).as_bool() } {
                 let info = WindowInfo::new(hwnd);
+                track_waiting_for_size(&info);
                 backend.update_window(hwnd_isize, info);
                 backend.send_event(BackendEvent::WindowTitleChanged { hwnd: hwnd_isize });
                 backend.send_event(BackendEvent::WindowShown { hwnd: hwnd_isize });
@@ -432,6 +444,30 @@ unsafe extern "system" fn winevent_proc(
 use crate::utils::Rect as UtilRect;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+
+/// Visible windows last observed before they had a usable native rectangle.
+static WAITING_FOR_SIZE: LazyLock<Mutex<HashSet<isize>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn track_waiting_for_size(info: &WindowInfo) {
+    let mut waiting = WAITING_FOR_SIZE.lock();
+    if info.is_visible && !crate::window::has_tileable_area(info.bounds.size.w, info.bounds.size.h)
+    {
+        waiting.insert(info.hwnd);
+    } else {
+        waiting.remove(&info.hwnd);
+    }
+}
+
+fn take_first_usable_size(hwnd: HWND) -> bool {
+    let id = hwnd.0 as isize;
+    let mut waiting = WAITING_FOR_SIZE.lock();
+    waiting.contains(&id)
+        && crate::window::get_window_bounds(hwnd)
+            .is_some_and(|bounds| crate::window::has_tileable_area(bounds.size.w, bounds.size.h))
+        && waiting.remove(&id)
+}
+
 /// Per-window location throttle state: (last_processed_time, last_known_rect)
 static LAST_LOCATION: LazyLock<Mutex<HashMap<isize, (std::time::Instant, UtilRect)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
