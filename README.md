@@ -79,6 +79,9 @@ All defaults use **Ctrl+Alt** as the modifier, and you can remap any of them in 
 | `Ctrl+Alt+H/L` | Scroll the view left / right (vim-keys) |
 | `Ctrl+Alt+1..9` | Switch to workspace N |
 | `Ctrl+Alt+Space` | Toggle overview (zoom out) |
+| `←` / `→` in overview | Focus columns and scroll along the workspace |
+| `↑` / `↓` in overview | Focus the previous or next workspace |
+| `Enter` / `Esc` in overview | Open the selection or close the overview |
 | ``Ctrl+Alt+` `` | Focus the previous window |
 | `Ctrl+Alt+F` | Toggle fullscreen |
 | `Ctrl+Alt+T` | Toggle floating |

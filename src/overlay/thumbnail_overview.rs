@@ -252,10 +252,7 @@ fn hit_test(
 /// Clip to the monitor and convert screen -> host coordinates, cropping the
 /// source proportionally. Merely clipping rcDestination would squash previews.
 ///
-/// `clip` is an additional screen-space crop (the tile's workspace rectangle):
-/// niri renders each workspace's windows inside that workspace's own rectangle,
-/// so a column running past the edge is cut there and the crop still shows the
-/// right part of the window.
+/// `clip` is the tile's screen-space viewport within its workspace row.
 #[cfg(any(target_os = "windows", test))]
 fn thumbnail_geometry(
     dst: Rect,
@@ -366,7 +363,12 @@ mod win {
             }
         }
         fn close(&self) {
-            self.closed.store(true, Ordering::Release);
+            {
+                let mut keyboard = crate::input::keyboard::ENGINE.lock();
+                if !self.closed.swap(true, Ordering::AcqRel) {
+                    keyboard.set_overview_open(false);
+                }
+            }
             self.wake();
         }
         fn command(&self, command: OverviewCommand) {
@@ -506,20 +508,21 @@ mod win {
         }
     }
     impl Host {
+        fn visible_tile_rect(&self, id: WindowId) -> Option<Rect> {
+            if !self.thumbnails.contains_key(&id) {
+                return None;
+            }
+            let tile = self.scene.tiles.get(&id)?;
+            let visible = intersect(tile.rect?, self.bounds)?;
+            tile.clip
+                .map_or(Some(visible), |clip| intersect(visible, clip))
+        }
+
         fn tiles(&self) -> impl Iterator<Item = (WindowId, Rect)> + '_ {
-            self.scene.tiles.iter().filter_map(|(id, t)| {
-                // Do not select dead/failed DWM sources.
-                if !self.thumbnails.contains_key(id) {
-                    return None;
-                }
-                let rect = t.rect?;
-                // Only the part inside the tile's workspace is clickable.
-                let visible = match t.clip {
-                    Some(clip) => intersect(rect, clip)?,
-                    None => rect,
-                };
-                Some((*id, visible))
-            })
+            self.scene
+                .tiles
+                .keys()
+                .filter_map(|&id| self.visible_tile_rect(id).map(|rect| (id, rect)))
         }
         unsafe fn update(&mut self, hwnd: HWND) {
             let scene = self.session.scene.lock().clone();
@@ -549,6 +552,7 @@ mod win {
                 }
                 keep
             });
+            let mut visible_count = 0;
             for (&id, tile) in &self.scene.tiles {
                 if let std::collections::hash_map::Entry::Vacant(entry) = self.thumbnails.entry(id)
                 {
@@ -582,7 +586,11 @@ mod win {
                     props.fVisible = BOOL(1);
                     props.fSourceClientAreaOnly = BOOL(0);
                 }
-                let _ = DwmUpdateThumbnailProperties(thumbnail.handle, &props);
+                if DwmUpdateThumbnailProperties(thumbnail.handle, &props).is_ok()
+                    && geometry.is_some()
+                {
+                    visible_count += 1;
+                }
             }
             // Session-local properties let the live harness assert real DWM
             // registrations and focus geometry, rather than trusting screenshots.
@@ -591,6 +599,7 @@ mod win {
                 "WiriOverviewThumbnailCount",
                 self.thumbnails.len() as isize,
             );
+            property(hwnd, "WiriOverviewVisibleThumbnailCount", visible_count);
             let focused = self.scene.context.as_ref().and_then(|c| c.focused);
             property(
                 hwnd,
@@ -700,15 +709,11 @@ mod win {
                     let _ = TextOutW(dc, r.loc.x + 6, r.loc.y + 5, &text);
                 }
                 if let Some(id) = self.hovered.filter(|id| Some(*id) != context.focused) {
-                    if let Some(rect) = self.scene.tiles.get(&id).and_then(|t| t.rect) {
+                    if let Some(rect) = self.visible_tile_rect(id) {
                         ring(dc, local(rect, self.bounds), HOVER, 2);
                     }
                 }
-                if let Some(rect) = context
-                    .focused
-                    .and_then(|id| self.scene.tiles.get(&id))
-                    .and_then(|t| t.rect)
-                {
+                if let Some(rect) = context.focused.and_then(|id| self.visible_tile_rect(id)) {
                     ring(dc, local(rect, self.bounds), FOCUS, 4);
                 }
             }
@@ -814,6 +819,7 @@ mod win {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: PCWSTR(name.as_ptr()),
                 ..Default::default()
             };
@@ -870,6 +876,10 @@ mod win {
         refresh(&mut *host, hwnd);
         if !session.closed.load(Ordering::Acquire) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut keyboard = crate::input::keyboard::ENGINE.lock();
+            if !session.closed.load(Ordering::Acquire) {
+                keyboard.set_overview_open(true);
+            }
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -880,6 +890,8 @@ mod win {
         if IsWindow(hwnd).as_bool() {
             let _ = DestroyWindow(hwnd);
         }
+        session.hwnd.store(0, Ordering::Release);
+        session.close();
     }
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if msg == WM_NCCREATE {
