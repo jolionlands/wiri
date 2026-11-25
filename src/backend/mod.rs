@@ -36,11 +36,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE};
 #[cfg_attr(test, allow(unused_imports))]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MoveWindow, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, HWND_TOP,
-    SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, HWND_TOP, SET_WINDOW_POS_FLAGS,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
 };
 
 /// Identifies wiri's activation nudge so it cannot count as application input.
@@ -375,6 +375,10 @@ pub enum BackendEvent {
     WindowShown {
         hwnd: isize,
     },
+    /// A visible window grew large enough to be considered for admission.
+    WindowSizeReady {
+        hwnd: isize,
+    },
     WindowHidden {
         hwnd: isize,
     },
@@ -463,18 +467,11 @@ impl WindowInfo {
         let mut class_name = [0u16; 256];
         let title_len = unsafe { GetWindowTextW(hwnd, &mut title) };
         let class_len = unsafe { GetClassNameW(hwnd, &mut class_name) };
-        let mut rect = RECT::default();
         let mut process_id = 0u32;
         unsafe {
-            let _ = GetWindowRect(hwnd, &mut rect);
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
         }
-        let bounds = Rect::new(
-            rect.left,
-            rect.top,
-            (rect.right - rect.left) as u32,
-            (rect.bottom - rect.top) as u32,
-        );
+        let bounds = crate::window::get_window_bounds(hwnd).unwrap_or_default();
         Self {
             hwnd: hwnd.0 as isize,
             title: String::from_utf16_lossy(&title[..title_len as usize]),
@@ -491,20 +488,10 @@ impl WindowInfo {
     }
 
     pub fn refresh_bounds(&mut self) {
-        let mut rect = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd(), &mut rect);
-        }
-        if let Some(true_bounds) = self.get_dwm_bounds() {
-            self.bounds = true_bounds;
-        } else {
-            self.bounds = Rect::new(
-                rect.left,
-                rect.top,
-                (rect.right - rect.left) as u32,
-                (rect.bottom - rect.top) as u32,
-            );
-        }
+        self.bounds = self
+            .get_dwm_bounds()
+            .or_else(|| crate::window::get_window_bounds(self.hwnd()))
+            .unwrap_or_default();
     }
 
     pub fn get_dwm_bounds(&self) -> Option<Rect> {

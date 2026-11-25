@@ -2082,6 +2082,23 @@ impl TilingEngine {
         self.act_on_open_rules(window_id, &rules, focus_before, at_startup, backend);
     }
 
+    /// Finish the native lifecycle for this HWND. A tile removal already updates
+    /// its output, and a floating window only needs its own output refreshed.
+    pub fn handle_window_destroyed(
+        &mut self,
+        window_id: WindowId,
+        backend: &BackendHandle,
+    ) -> bool {
+        let managed = self.tiled_windows.contains_key(&window_id);
+        let float_output = self.float_location(window_id).map(|(output, _)| output);
+        self.window_destroyed_transition(window_id);
+        self.remove_window(window_id, backend);
+        if let Some(output) = float_output {
+            self.apply_layout_for_monitor(output, backend);
+        }
+        managed
+    }
+
     pub fn remove_window(&mut self, window_id: WindowId, backend: &BackendHandle) {
         crate::input::low_level_hook::cancel_window_grab(window_id);
         self.native_clips.remove(window_id);
@@ -9147,6 +9164,23 @@ mod tests {
         assert_eq!(engine.tiled_windows().len(), 1);
         engine.remove_window(WindowId::new(100), &BackendHandle::default_for_test());
         assert_eq!(engine.tiled_windows().len(), 0);
+    }
+
+    #[test]
+    fn destroying_an_unmanaged_window_does_not_apply_layout() {
+        let mut engine = make_engine();
+        let backend = BackendHandle::default_for_test();
+        engine.add_window(make_window(100, 0, 0), &backend);
+        let output = engine.focused_output().unwrap();
+        engine.last_noted_workspace = None;
+
+        assert!(!engine.handle_window_destroyed(WindowId::new(200), &backend));
+        assert_eq!(engine.last_noted_workspace, None);
+        assert_eq!(column_windows(&engine, output), vec![vec![100]]);
+
+        assert!(engine.handle_window_destroyed(WindowId::new(100), &backend));
+        assert_eq!(engine.last_noted_workspace, Some(0));
+        assert!(column_windows(&engine, output).is_empty());
     }
 
     #[test]

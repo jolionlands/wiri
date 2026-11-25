@@ -523,7 +523,10 @@ async fn run() -> Result<()> {
         for window in windows {
             // How narrow can the window be made?  Asked before the engine lock is taken: the
             // window answers on its own thread.
-            let native_bounds = backend_handle.native_bounds(window.hwnd);
+            let Some((window, native_bounds)) = prepare_window_admission(&backend_handle, window)
+            else {
+                continue;
+            };
             // Initial enumeration preserves existing geometry/focus and skips open animations.
             // The rule matcher's startup phase is shared with subsequent CREATE/SHOW events.
             let mut eng = engine.write();
@@ -1548,14 +1551,12 @@ fn handle_backend_event(
             add_window_if_tileable(hwnd, "", handle, engine, ipc_server);
         }
         BackendEvent::WindowDestroyed { hwnd } => {
-            info!("- Window {}", hwnd);
-            // `window_closed` is sent when the state shows that the window is gone (and only
-            // for a window wiri managed), not for every window that is destroyed.
-            engine
+            if engine
                 .write()
-                .window_destroyed_transition(WindowId::new(hwnd));
-            engine.write().remove_window(WindowId::new(hwnd), handle);
-            engine.write().apply_all(handle);
+                .handle_window_destroyed(WindowId::new(hwnd), handle)
+            {
+                info!("- Window {}", hwnd);
+            }
         }
         BackendEvent::WindowShown { hwnd } => {
             // Idempotent: only add+broadcast if this window is not already
@@ -1565,6 +1566,9 @@ fn handle_backend_event(
             // that had an empty title at CREATE time). Without this guard we
             // would add the same HWND to a new column every time.
             add_window_if_tileable(hwnd, "via show/namechange", handle, engine, ipc_server);
+        }
+        BackendEvent::WindowSizeReady { hwnd } => {
+            add_window_if_tileable(hwnd, "via first usable size", handle, engine, ipc_server);
         }
         BackendEvent::WindowHidden { hwnd } => {
             debug!("Window {} hidden", hwnd);
@@ -1753,6 +1757,26 @@ fn live_window_info(handle: &BackendHandle, hwnd: isize) -> Option<wiri::backend
     Some(window)
 }
 
+fn prepare_window_admission(
+    handle: &BackendHandle,
+    window: wiri::backend::WindowInfo,
+) -> Option<(
+    wiri::backend::WindowInfo,
+    Option<wiri::backend::NativeBoundsSample>,
+)> {
+    // Ask outside the engine lock. WM_GETMINMAXINFO runs on the app's thread,
+    // which can hide, resize, or destroy the candidate while it answers.
+    let native_bounds = handle.native_bounds(window.hwnd);
+    let current = live_window_info(handle, window.hwnd)?;
+    if current.process_id != window.process_id
+        || current.class_name != window.class_name
+        || !should_tile_window(&current)
+    {
+        return None;
+    }
+    Some((current, native_bounds))
+}
+
 fn add_window_if_tileable(
     hwnd: isize,
     source: &str,
@@ -1773,10 +1797,9 @@ fn add_window_if_tileable(
         return false;
     }
 
-    // How narrow can the window be made?  Asked here, once, before the engine lock is
-    // taken (the window answers on its own thread): a terminal that will not go below
-    // 462 px has to get a column that wide, or it lies on top of its neighbour.
-    let native_bounds = handle.native_bounds(hwnd);
+    let Some((window, native_bounds)) = prepare_window_admission(handle, window) else {
+        return false;
+    };
 
     // The check above ran without the write lock: the creation, show and foreground
     // events and the reconcile pass can find the same new window at the same moment.
@@ -1883,8 +1906,8 @@ fn reconcile_visible_windows(
 
 /// Determine if a window should be managed by the tiling engine
 fn should_tile_window(window: &wiri::backend::WindowInfo) -> bool {
-    // Skip windows with empty titles (usually system/utility windows)
-    if window.title.trim().is_empty() {
+    // Skip hidden windows and windows with empty titles (usually utilities).
+    if !window.is_visible || window.title.trim().is_empty() {
         return false;
     }
 
@@ -1920,11 +1943,7 @@ fn should_tile_window(window: &wiri::backend::WindowInfo) -> bool {
 
     // Also use the more thorough window module filter
     let hwnd = windows::Win32::Foundation::HWND(window.hwnd as *mut std::ffi::c_void);
-    if wiri::window::should_skip_window(hwnd) {
-        return false;
-    }
-
-    window.is_visible
+    !wiri::window::should_skip_window(hwnd)
 }
 
 #[cfg(test)]

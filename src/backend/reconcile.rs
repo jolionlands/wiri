@@ -72,6 +72,7 @@ pub fn event_arms_reconcile(event: &BackendEvent) -> bool {
         BackendEvent::WindowCreated { .. }
             | BackendEvent::WindowDestroyed { .. }
             | BackendEvent::WindowShown { .. }
+            | BackendEvent::WindowSizeReady { .. }
             | BackendEvent::WindowHidden { .. }
             | BackendEvent::WindowMinimized { .. }
             | BackendEvent::WindowRestored { .. }
