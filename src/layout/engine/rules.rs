@@ -546,6 +546,23 @@ impl TilingEngine {
         Some(px.clamp(Self::MIN_COLUMN_PX, Self::MAX_COLUMN_PX) as u32)
     }
 
+    pub(super) fn new_tile_width(
+        &self,
+        output: OutputId,
+        workspace: Option<i32>,
+        window: &WindowInfo,
+        rules: &ResolvedWindowRules,
+    ) -> Option<u32> {
+        let config = workspace.map_or_else(
+            || self.active_workspace_config(output),
+            |workspace| self.effective_config_for_workspace(output, workspace),
+        );
+        self.open_column_width(output, workspace, window, rules)
+            .or_else(|| {
+                (config.column_width_mode == ColumnWidthMode::Fixed).then_some(config.column_width)
+            })
+    }
+
     /// The height in pixels of the tile of a new window, when the rules ask for one.  It
     /// matters in a column of several windows; a column of one always fills the view.
     /// `None` uses the active workspace of `output`.
@@ -585,7 +602,6 @@ impl TilingEngine {
         window: &WindowInfo,
         rules: &ResolvedWindowRules,
     ) {
-        crate::input::rule_scroll::update(window_id, rules.policy.scroll_factor);
         let limits = RuleLimits::of(rules);
         if limits.is_none() {
             self.rule_limits.remove(&window_id);

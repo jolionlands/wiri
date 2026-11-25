@@ -66,6 +66,20 @@ mod settings_status_tests {
     }
 
     #[test]
+    fn placement_preview_is_read_only_and_has_a_nullable_rectangle() {
+        let request = super::super::wire::decode(serde_json::json!({
+            "type": "preview_window_placement",
+            "window_hwnd": 0
+        }))
+        .unwrap();
+        assert!(is_query(&request.message));
+        assert_eq!(
+            IpcServer::new().process_message(request.message),
+            serde_json::json!({"success": true, "result": {"rect": null}})
+        );
+    }
+
+    #[test]
     fn settings_status_keeps_reload_revision_and_failure_from_one_snapshot() {
         let server = Arc::new(IpcServer::new());
         std::thread::scope(|scope| {
@@ -616,6 +630,35 @@ impl IpcServer {
             }
         }
         match message {
+            IpcMessage::PreviewWindowPlacement { window_hwnd } => {
+                let rect = self.engine.as_ref().zip(self.backend.as_ref()).and_then(
+                    |(engine, backend)| {
+                        let id = crate::utils::WindowId::new(window_hwnd);
+                        if engine.try_read()?.tiled_windows().contains_key(&id) {
+                            return None;
+                        }
+                        let window = super::queries::hidden_placement_window(window_hwnd)?;
+                        // WM_GETMINMAXINFO runs on the application's thread. Keep that wait
+                        // short and outside the layout lock.
+                        let bounds = backend.preview_native_bounds(window_hwnd)?;
+                        let current = super::queries::hidden_placement_window(window_hwnd)?;
+                        if current.process_id != window.process_id
+                            || current.class_name != window.class_name
+                            || current.bounds != window.bounds
+                        {
+                            return None;
+                        }
+                        let engine = engine.try_read()?;
+                        engine.preview_window_placement(&current, bounds, backend)
+                    },
+                );
+                serde_json::json!({"success": true, "result": {"rect": rect.map(|rect| {
+                    serde_json::json!({
+                        "x": rect.loc.x, "y": rect.loc.y,
+                        "width": rect.size.w, "height": rect.size.h,
+                    })
+                })}})
+            }
             IpcMessage::GetState => {
                 if let Some(engine) = &self.engine {
                     let eng = engine.read();
@@ -2445,6 +2488,7 @@ fn is_query(message: &IpcMessage) -> bool {
     matches!(
         message,
         IpcMessage::GetState
+            | IpcMessage::PreviewWindowPlacement { .. }
             | IpcMessage::WindowList
             | IpcMessage::WindowFind { .. }
             | IpcMessage::WorkspaceList
