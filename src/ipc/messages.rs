@@ -344,6 +344,10 @@ pub enum IpcMessage {
         height: u32,
     },
 
+    /// Preview the physical Win32 outer rectangle of a hidden, untracked HWND.
+    #[serde(rename = "preview_window_placement")]
+    PreviewWindowPlacement { window_hwnd: isize },
+
     /// Return all windows currently tracked by the tiling engine.
     #[serde(rename = "window_list")]
     WindowList,

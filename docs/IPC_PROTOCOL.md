@@ -164,6 +164,36 @@ subscription without a filter starts with all five.
 
 ### 4.1 Window Management
 
+#### `preview_window_placement`
+
+Query the first tile rectangle for an application window before the application
+shows it. Set the window's title, style and initial bounds before querying.
+
+```json
+{"type":"preview_window_placement","window_hwnd":328756}
+{"success":true,"result":{"rect":{"x":13,"y":24,"width":786,"height":1467}}}
+```
+
+The rectangle is the outer Win32 window rectangle in physical desktop pixels.
+On the application's per-monitor DPI aware UI thread, apply it without showing,
+activating or reordering the window, then paint and show normally.
+
+The query leaves focus and layout state as they were. The result describes the
+current strip and can become stale if focus, workspace, rules or display
+geometry change before show. Wiri still admits the window and applies its usual
+rules at show.
+
+`rect` may be `null`, including for a window on another desktop, an already
+visible or managed window, a float or dialog, an inactive workspace, an
+animated or otherwise unsettled layout, or an unavailable native size or frame
+sample. Cap the entire pipe exchange to a short deadline such as 65 ms and
+continue pumping sent Win32 messages on the UI thread while waiting for the
+reply. Wiri uses `WM_GETMINMAXINFO` to account for native size limits. Fall back
+to normal show on a null result, invalid reply, absent or older daemon, or
+timeout. Discard replies that arrive after show.
+
+---
+
 #### `tile_request`
 
 Force a window into the tiling layout (un-floats it if floating).

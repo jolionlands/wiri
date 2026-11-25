@@ -64,6 +64,7 @@ mod interactive;
 mod motion;
 mod named_config;
 mod native_bounds;
+mod placement_preview;
 pub use native_bounds::NativeBoundsQuery;
 mod native_clip;
 mod native_move;
@@ -1791,6 +1792,7 @@ impl TilingEngine {
         let mut focus_before = self.focus_before(rule_output);
         // A window Windows itself made the foreground window is wiri's valid activation token.
         focus_before.given_foreground = backend.foreground_window() == hwnd;
+        crate::input::rule_scroll::update(window_id, rules.policy.scroll_factor);
         self.remember_open_rules(window_id, rule_output, rule_workspace, &window, &rules);
 
         if rules.float {
@@ -1837,19 +1839,7 @@ impl TilingEngine {
 
                 // The width of the column: what the rules ask for, else the destination
                 // workspace's configured fixed width.
-                let cfg = rule_workspace.map_or_else(
-                    || self.active_workspace_config(output_id),
-                    |workspace| self.effective_config_for_workspace(output_id, workspace),
-                );
-                let width_hint = self
-                    .open_column_width(output_id, rule_workspace, &window, &rules)
-                    .or_else(|| {
-                        if cfg.column_width_mode == ColumnWidthMode::Fixed {
-                            Some(cfg.column_width)
-                        } else {
-                            None
-                        }
-                    });
+                let width_hint = self.new_tile_width(output_id, rule_workspace, &window, &rules);
                 if self.place_new_tile(window_id, output_id, rule_workspace, width_hint) {
                     self.tiled_windows.insert(window_id, window);
                 }

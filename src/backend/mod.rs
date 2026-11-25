@@ -483,6 +483,39 @@ impl WindowInfo {
         }
     }
 
+    /// Titles and shell classes considered by both admission and placement preview.
+    pub fn has_tileable_identity(&self) -> bool {
+        if self.title.trim().is_empty() {
+            return false;
+        }
+        // Skip known shell/system window classes.
+        //
+        // ApplicationFrameWindow is deliberately NOT in this list — in Win 11
+        // most modern apps (including File Explorer itself) run inside that
+        // wrapper, and skipping it makes wiri unable to tile any of them.  The
+        // inner Windows.UI.Core.CoreWindow is still skipped below (correct
+        // granularity — ApplicationFrameWindow is the OUTER top-level we want).
+        const SKIP_CLASSES: &[&str] = &[
+            "Shell_TrayWnd",                               // Taskbar
+            "Shell_SecondaryTrayWnd",                      // Secondary taskbar
+            "Progman",                                     // Desktop
+            "WorkerW",                                     // Desktop worker
+            "Windows.UI.Core.CoreWindow", // UWP shell (inner child of ApplicationFrameWindow)
+            "DV2ControlHost",             // Start menu
+            "NotifyIconOverflowWindow",   // Tray overflow
+            "ToolbarWindow32",            // Toolbars
+            "TaskManagerWindow",          // Task manager
+            "SysListView32",              // List views (desktop icons)
+            "DesktopUserPicture",         // Lock screen
+            "InputIndicator",             // Input indicator
+            "Microsoft.UI.Content.DesktopChildSiteBridge", // WinUI
+            "WireGuard UI - Manage Tunnels", // WireGuard (stubborn, refuses SetWindowPos)
+        ];
+        !SKIP_CLASSES
+            .iter()
+            .any(|class| self.class_name.contains(class))
+    }
+
     pub fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
@@ -1323,9 +1356,21 @@ impl BackendHandle {
     /// contain four zeros and must replace an older constrained answer.
     /// Call outside engine locks: WM_GETMINMAXINFO runs on the app's UI thread.
     pub fn native_bounds(&self, hwnd: isize) -> Option<NativeBoundsSample> {
+        self.native_bounds_with_timeout(hwnd, MIN_TRACK_QUERY_TIMEOUT_MS)
+    }
+
+    pub(crate) fn preview_native_bounds(&self, hwnd: isize) -> Option<NativeBoundsSample> {
+        self.native_bounds_with_timeout(hwnd, 12)
+    }
+
+    fn native_bounds_with_timeout(
+        &self,
+        hwnd: isize,
+        timeout_ms: u32,
+    ) -> Option<NativeBoundsSample> {
         let context = self.native_bounds_context(hwnd)?;
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
-        let raw = query_track_bounds(hwnd_win)?;
+        let raw = query_track_bounds(hwnd_win, timeout_ms)?;
         refresh_native_bounds_sample(
             hwnd,
             [
@@ -2268,6 +2313,13 @@ fn fresh_shadow_margins(hwnd: HWND) -> Option<[i32; 4]> {
     shadow_margins_from(&frame, &visible)
 }
 
+/// Convert the layout's visible frame to the raw rectangle the client passes to
+/// SetWindowPos. Avoid both guessing hidden-frame margins and populating the
+/// live placement cache from a window we haven't admitted.
+pub(crate) fn preview_outer_rect(hwnd: HWND, rect: Rect) -> Option<Rect> {
+    fresh_shadow_margins(hwnd).map(|margins| apply_shadow_margins(rect, margins))
+}
+
 /// How long to wait for a window to answer `WM_GETMINMAXINFO` (a window that has just been
 /// created may be busy for a moment).
 const MIN_TRACK_QUERY_TIMEOUT_MS: u32 = 120;
@@ -2277,10 +2329,13 @@ const MIN_TRACK_QUERY_TIMEOUT_MS: u32 = 120;
 /// (`SMTO_ABORTIFHUNG` returns at once), it belongs to a process wiri may not send messages
 /// to, or it is too busy to answer within the timeout.
 fn query_min_track_width(hwnd: HWND) -> Option<i32> {
-    query_track_bounds(hwnd).map(|info| info.ptMinTrackSize.x)
+    query_track_bounds(hwnd, MIN_TRACK_QUERY_TIMEOUT_MS).map(|info| info.ptMinTrackSize.x)
 }
 
-fn query_track_bounds(hwnd: HWND) -> Option<windows::Win32::UI::WindowsAndMessaging::MINMAXINFO> {
+fn query_track_bounds(
+    hwnd: HWND,
+    timeout_ms: u32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::MINMAXINFO> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, MINMAXINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETMINMAXINFO,
@@ -2305,7 +2360,7 @@ fn query_track_bounds(hwnd: HWND) -> Option<windows::Win32::UI::WindowsAndMessag
             WPARAM(0),
             LPARAM(&mut info as *mut MINMAXINFO as isize),
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            MIN_TRACK_QUERY_TIMEOUT_MS,
+            timeout_ms,
             Some(&mut result),
         );
         if answered.0 == 0 {

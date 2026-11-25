@@ -1907,38 +1907,8 @@ fn reconcile_visible_windows(
 /// Determine if a window should be managed by the tiling engine
 fn should_tile_window(window: &wiri::backend::WindowInfo) -> bool {
     // Skip hidden windows and windows with empty titles (usually utilities).
-    if !window.is_visible || window.title.trim().is_empty() {
+    if !window.is_visible || !window.has_tileable_identity() {
         return false;
-    }
-
-    // Skip known shell/system window classes.
-    //
-    // ApplicationFrameWindow is deliberately NOT in this list — in Win 11
-    // most modern apps (including File Explorer itself) run inside that
-    // wrapper, and skipping it makes wiri unable to tile any of them.  The
-    // inner Windows.UI.Core.CoreWindow is still skipped below (correct
-    // granularity — ApplicationFrameWindow is the OUTER top-level we want).
-    let skip_classes = [
-        "Shell_TrayWnd",                               // Taskbar
-        "Shell_SecondaryTrayWnd",                      // Secondary taskbar
-        "Progman",                                     // Desktop
-        "WorkerW",                                     // Desktop worker
-        "Windows.UI.Core.CoreWindow", // UWP shell (inner child of ApplicationFrameWindow)
-        "DV2ControlHost",             // Start menu
-        "NotifyIconOverflowWindow",   // Tray overflow
-        "ToolbarWindow32",            // Toolbars
-        "TaskManagerWindow",          // Task manager
-        "SysListView32",              // List views (desktop icons)
-        "DesktopUserPicture",         // Lock screen
-        "InputIndicator",             // Input indicator
-        "Microsoft.UI.Content.DesktopChildSiteBridge", // WinUI
-        "WireGuard UI - Manage Tunnels", // WireGuard (stubborn, refuses SetWindowPos)
-    ];
-
-    for skip in &skip_classes {
-        if window.class_name.contains(skip) {
-            return false;
-        }
     }
 
     // Also use the more thorough window module filter
