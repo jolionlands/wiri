@@ -18,6 +18,31 @@ impl Decoder {
                         cfg.backdrop_set = true;
                     }
                 }
+                "wallpaper" => {
+                    self.section(child);
+                    let wallpaper = &mut cfg.wallpaper;
+                    wallpaper.enabled = true;
+                    for option in child.kids() {
+                        match norm(&option.name).as_str() {
+                            "off" => {
+                                if let Some(off) = self.flag(option) {
+                                    wallpaper.enabled = !off;
+                                }
+                            }
+                            "opacity" => {
+                                if let Some(opacity) = self.arg_number(option, 0.0, 1.0) {
+                                    wallpaper.opacity = opacity;
+                                }
+                            }
+                            "blur" => {
+                                if let Some(blur) = self.arg_number(option, 0.0, 64.0) {
+                                    wallpaper.blur = blur;
+                                }
+                            }
+                            _ => self.unknown(option, "'wallpaper'", &["off", "opacity", "blur"]),
+                        }
+                    }
+                }
                 "workspace-shadow" => {
                     self.section(child);
                     for c in child.kids() {
@@ -84,7 +109,7 @@ impl Decoder {
                 _ => self.unknown(
                     child,
                     "'overview'",
-                    &["zoom", "backdrop-color", "workspace-shadow"],
+                    &["zoom", "backdrop-color", "wallpaper", "workspace-shadow"],
                 ),
             }
         }
@@ -120,12 +145,31 @@ mod tests {
         assert!(d.config.overview.workspace_shadow.off);
     }
     #[test]
+    fn overview_wallpaper_is_opt_in_and_accepts_blur_and_opacity() {
+        let cfg = decode_text("", "", None).config.overview;
+        assert!(!cfg.wallpaper.enabled);
+        let d = decode_text("overview { wallpaper { opacity 0.82; blur 8; } }", "", None);
+        assert!(d.issues.is_empty(), "{:?}", d.issues);
+        assert!(d.config.overview.wallpaper.enabled);
+        assert_eq!(d.config.overview.wallpaper.opacity, 0.82);
+        assert_eq!(d.config.overview.wallpaper.blur, 8.0);
+        let d = decode_text("overview { wallpaper { off; } }", "", None);
+        assert!(d.issues.is_empty());
+        assert!(!d.config.overview.wallpaper.enabled);
+    }
+
+    #[test]
     fn overview_rejects_bad_ranges_and_unknown_shadow_fields() {
         for body in [
             "zoom -0.1",
             "zoom 1.1",
             "zoom nan",
             "backdrop-color nonsense",
+            "wallpaper { opacity -0.1; }",
+            "wallpaper { opacity 1.1; }",
+            "wallpaper { blur -1; }",
+            "wallpaper { blur 65; }",
+            "wallpaper { mystery; }",
             "workspace-shadow { softness 1025; }",
             "workspace-shadow { spread -1025; }",
             "workspace-shadow { offset z=2; }",

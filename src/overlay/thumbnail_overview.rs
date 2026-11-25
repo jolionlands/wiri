@@ -15,6 +15,9 @@ use crate::layout::overview_geometry::intersect;
 use crate::utils::{Rect, WindowId};
 #[path = "overview_appearance.rs"]
 mod appearance;
+#[cfg(target_os = "windows")]
+#[path = "overview_wallpaper.rs"]
+mod wallpaper;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -492,6 +495,7 @@ mod win {
         thumbnails: HashMap<WindowId, Thumbnail>,
         hovered: Option<WindowId>,
         background: Vec<u32>,
+        wallpaper: wallpaper::Cache,
         pointer: crate::overlay::overview_pointer::Pointer,
         dwell_target: Option<i32>,
         /// The one-shot touch long-press timer is armed (only while a touch is held).
@@ -526,8 +530,26 @@ mod win {
         }
         unsafe fn update(&mut self, hwnd: HWND) {
             let scene = self.session.scene.lock().clone();
-            let background_changed = self.background.is_empty()
-                || self.scene.context != scene.context
+            let wallpaper_changed = scene.context.as_ref().is_some_and(|context| {
+                let session = self.session.clone();
+                self.wallpaper
+                    .update(context.bounds, scene.appearance, move || session.wake())
+            });
+            let shadow_geometry_changed = match (&self.scene.context, &scene.context) {
+                (Some(old), Some(new)) => {
+                    old.bounds != new.bounds
+                        || !old
+                            .workspaces
+                            .iter()
+                            .map(|ws| ws.rect)
+                            .eq(new.workspaces.iter().map(|ws| ws.rect))
+                }
+                (None, None) => false,
+                _ => true,
+            };
+            let background_changed = wallpaper_changed
+                || self.background.is_empty()
+                || shadow_geometry_changed
                 || self.scene.appearance != scene.appearance
                 || self.scene.zoom != scene.zoom;
             self.scene = scene;
@@ -679,6 +701,12 @@ mod win {
                         .flat_map(|c| c.workspaces.iter().map(|ws| ws.rect)),
                     self.scene.appearance,
                     self.scene.zoom,
+                    self.wallpaper.pixels(),
+                );
+                property(
+                    hwnd,
+                    "WiriOverviewWallpaperLoaded",
+                    self.wallpaper.pixels().is_some() as isize,
                 );
             }
             property(
@@ -847,6 +875,7 @@ mod win {
             thumbnails: HashMap::new(),
             hovered: None,
             background: Vec::new(),
+            wallpaper: Default::default(),
             pointer: Default::default(),
             dwell_target: None,
             long_press_armed: false,
