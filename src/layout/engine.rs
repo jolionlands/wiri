@@ -3211,9 +3211,7 @@ impl TilingEngine {
             // the real windows while overview is active.
             if use_thumbnail_overview {
                 if let Some(sink) = &self.thumbnail_overview {
-                    // The workspace crop is part of the geometry: a thumbnail that
-                    // runs past its workspace edge is cut there, not drawn into the
-                    // backdrop margin (niri crops inside `render_workspaces`).
+                    // Keep previews inside their own row as the camera pans.
                     let clip = overview_clips.get(&window_id).copied();
                     sink.update_thumbnail_clipped(window_id, rect, clip);
                 }
