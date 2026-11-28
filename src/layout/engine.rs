@@ -4116,21 +4116,21 @@ impl TilingEngine {
     ) -> Vec<(WindowId, Rect)> {
         let mut positions = Vec::new();
         let num_columns = workspace.columns.len();
-        if num_columns == 0 {
+        let work_w = work_rect.size.w as i32;
+        if num_columns == 0 || work_w <= 0 {
             return positions;
         }
 
-        let gap = cfg.column_gap;
-        let work_w = work_rect.size.w as i32;
         let work_h = work_rect.size.h as i32;
+        // Leave one pixel for each side when both can fit.
+        let gap = cfg.column_gap.clamp(0, (work_w - 2).max(0));
 
         // Main column: left half (or full width when there is only one column).
         let main_w = if num_columns == 1 {
             work_w
         } else {
-            (work_w - gap) / 2
+            ((work_w - gap) / 2).max(1)
         };
-        let stack_x = work_rect.loc.x + main_w + gap;
         let stack_w = (work_w - main_w - gap).max(0);
 
         // --- Main column (index 0) ---
@@ -4158,6 +4158,7 @@ impl TilingEngine {
 
         // --- Stack columns (indices 1..) ---
         // Each column gets an equal vertical slice of the right half.
+        let stack_x = work_rect.loc.x + main_w + gap;
         let stack_cols = num_columns - 1;
         let window_gap = cfg.window_gap;
         let total_col_gap = window_gap * (stack_cols as i32 - 1).max(0);
@@ -15804,6 +15805,36 @@ mod tests {
         assert_eq!(r2.size.h, 540, "each stack slot = half the height");
         assert_eq!(r3.size.h, 540, "each stack slot = half the height");
         assert!(r3.loc.y > r2.loc.y, "second stack col is below the first");
+    }
+
+    #[test]
+    fn narrow_work_area_bstack_caps_the_gap_and_uses_only_available_pixels() {
+        use crate::layout::workspace::WorkspaceLayout;
+        use crate::layout::Workspace;
+        let cfg = LayoutConfig {
+            column_gap: 16,
+            ..LayoutConfig::default()
+        };
+        let mut workspace = Workspace::with_layout(WorkspaceLayout::BStack);
+        workspace.add_window_to_new_column(WindowId::new(1));
+        workspace.add_window_to_new_column(WindowId::new(2));
+        let engine = TilingEngine::new(cfg.clone());
+
+        for (width, expected) in [(0, vec![]), (1, vec![1]), (2, vec![1, 1]), (5, vec![1, 1])] {
+            let work = Rect::new(120, 0, width, 100);
+            let positions = engine.calculate_positions_bstack(&workspace, work, &cfg);
+            assert_eq!(
+                positions
+                    .iter()
+                    .map(|(_, rect)| rect.size.w)
+                    .collect::<Vec<_>>(),
+                expected,
+                "work area width {width}",
+            );
+            for (_, rect) in positions {
+                assert!(rect.loc.x >= work.loc.x && rect.right() <= work.right());
+            }
+        }
     }
 
     #[test]
