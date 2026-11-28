@@ -8380,8 +8380,7 @@ impl TilingEngine {
 
     /// Resize the focused column by a percentage of the work-area width.
     /// `delta_percent` is in the range -100..=100; positive grows, negative
-    /// shrinks. Width is clamped to 10%..=95% of the work area so a column
-    /// never collapses to nothing or covers the whole screen permanently.
+    /// shrinks. An empty work area leaves the current width intact.
     pub fn resize_focused_column_by_percent(
         &mut self,
         delta_percent: i32,
@@ -8397,15 +8396,18 @@ impl TilingEngine {
             };
             let cfg = self.active_workspace_config(focused_output);
             let vw = Self::view_width_for_monitor(monitor, cfg);
+            if vw == 0 {
+                return;
+            }
             let dw = monitor
                 .workspace()
                 .map(|w| Self::workspace_default_width(w, vw, cfg))
                 .unwrap_or_else(|| Self::effective_column_width(1, vw, cfg));
             (vw, dw)
         };
-        // 10% .. 95% of view_width, but never smaller than 50 px.
-        let min_w = ((view_width as f32) * 0.10).round().max(50.0) as i32;
+        // Keep the 50 px minimum where it fits within the 95% cap.
         let max_w = ((view_width as f32) * 0.95).round() as i32;
+        let min_w = (((view_width as f32) * 0.10).round().max(50.0) as i32).min(max_w);
         let delta_px = ((view_width as f32) * (delta_percent as f32) / 100.0).round() as i32;
 
         if let Some(monitor) = self.monitors.get_mut(&focused_output) {
@@ -8413,8 +8415,9 @@ impl TilingEngine {
                 if let Some(workspace) = monitor.workspace_mut() {
                     if let Some(column) = workspace.columns.get_mut(focus_col) {
                         let current = column.resolved_width(default_col_w);
-                        let new_w = (current + delta_px).clamp(min_w, max_w) as u32;
+                        let new_w = current.saturating_add(delta_px).clamp(min_w, max_w) as u32;
                         column.set_width(Some(new_w));
+                        self.reveal_focused_column(focused_output);
                     }
                 }
             }
@@ -14684,6 +14687,62 @@ mod tests {
             .width
             .unwrap();
         assert_eq!(w, 192);
+    }
+
+    #[test]
+    fn narrow_work_area_percent_resize_handles_small_and_empty_views() {
+        let backend = BackendHandle::default_for_test();
+        let mut engine = make_engine_fixed_1920();
+        engine.add_window(make_window(100, 0, 0), &backend);
+        focus_window(&mut engine, 100);
+
+        assert!(engine.set_runtime_reservation("right", 1880));
+        engine.resize_focused_column_by_percent(-5, &backend);
+        assert_eq!(column_width_of(&engine, 0), Some(38));
+
+        assert!(engine.set_runtime_reservation("right", 1919));
+        engine.resize_focused_column_by_percent(5, &backend);
+        assert_eq!(column_width_of(&engine, 0), Some(1));
+
+        assert!(engine.set_runtime_reservation("right", 0));
+        engine.resize_focused_column_by_percent(5, &backend);
+        let width = column_width_of(&engine, 0);
+        assert!(width.unwrap() > 50);
+
+        assert!(engine.set_runtime_reservation("left", i32::MAX));
+        assert!(engine.set_runtime_reservation("right", i32::MAX));
+        engine.resize_focused_column_by_percent(5, &backend);
+        engine.resize_focused_column_by_percent(-5, &backend);
+        assert_eq!(column_width_of(&engine, 0), width);
+    }
+
+    #[test]
+    fn narrow_work_area_percent_resize_keeps_rightmost_column_in_view() {
+        let backend = BackendHandle::default_for_test();
+        let mut engine = engine_with_columns_16(&[100, 101, 102, 103]);
+        focus_window(&mut engine, 103);
+        let output = engine.focused_output().unwrap();
+        engine.reveal_focused_column(output);
+
+        let focused_right = |engine: &TilingEngine| {
+            let monitor = engine.monitors().get(&output).unwrap();
+            let cfg = engine.active_workspace_config(output);
+            let work = TilingEngine::tiling_work_rect(monitor, cfg);
+            let positions = engine.calculate_positions(monitor.workspace().unwrap(), work, cfg);
+            let (_, window) = positions
+                .into_iter()
+                .find(|(id, _)| *id == WindowId::new(103))
+                .unwrap();
+            (window.right(), work.right())
+        };
+        let (right_before, edge) = focused_right(&engine);
+        assert_eq!(right_before, edge);
+        engine.resize_focused_column_by_percent(5, &backend);
+        let (right_after, edge) = focused_right(&engine);
+        assert_eq!(right_after, edge);
+        engine.resize_focused_column_by_percent(-5, &backend);
+        let (right_after, edge) = focused_right(&engine);
+        assert_eq!(right_after, edge);
     }
 
     #[test]
