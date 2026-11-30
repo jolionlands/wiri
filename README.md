@@ -43,7 +43,7 @@ wiri's first release, [v0.1.0](https://github.com/jolionlands/wiri/releases/tag/
 | | |
 | :---: | :---: |
 | ![The overview: workspaces zoomed out](docs/assets/shot-overview.png)<br>**Overview.** The workspaces zoomed out, with live window thumbnails. Toggle it with `Ctrl+Alt+Space`. | ![A tabbed column](docs/assets/shot-tabbed.png)<br>**Tabbed column.** A tab indicator sits on the column's edge, and the second window is the one shown. |
-| ![A focused window with a focus ring and border](docs/assets/shot-decorated.png)<br>**Focus ring and border.** The focused window gets a coloured ring and border. The others keep a grey frame. | ![The Important Hotkeys overlay](docs/assets/shot-hotkeys.png)<br>**Important Hotkeys.** The overlay lists the bound keys and what they do. Any key or click closes it. |
+| ![A focused window with a focus ring and border](docs/assets/shot-decorated.png)<br>**Focus ring and border.** The focused window gets a coloured ring and border. The others keep a grey frame. | ![The keyboard shortcuts guide](docs/assets/shot-hotkeys.png)<br>**Keyboard shortcuts.** `Mod+Shift+/` shows every bound key, grouped by what it does, as key caps. Any key closes it. |
 | ![A workspace switch in progress](docs/assets/shot-workspace-slide.png)<br>**Workspace switch.** Caught mid-animation: the windows slide as the workspace changes. | ![Three tiled columns with gaps](docs/assets/shot-three-windows.png)<br>**Columns on the strip.** Three columns with gaps. The focused window has a blue ring. |
 
 Screenshots come from the live desktop test harness on a 1366×768 display.
@@ -63,7 +63,7 @@ cargo build --release
 
 The build produces `wiri.exe` (the window manager), `wiri-ctl.exe` (the command-line client), and `wiri-settings.exe` (native configuration). Open Settings to configure Wiri before starting window management. This branch also builds a per-user Windows installer with Start Menu shortcuts, repair and removal: see [Windows setup](docs/WINDOWS-SETUP.md). Public v0.1.0 downloads contain the earlier two-binary portable release; the setup/settings build has not been published there.
 
-A tray icon appears when the manager runs. Click it to open Settings; the context menu retains the other commands. To quit, run `wiri-ctl quit`, use the tray menu, or press `Ctrl+Alt+Shift+Q`. Set **Start Wiri when I sign in** in Settings for the selected config. The daemon's CLI alternative is `wiri.exe --register-autostart`; it writes only to your per-user Run key.
+A tray icon appears when the manager runs. Click it to open Settings; the context menu retains the other commands. To quit, run `wiri-ctl quit`, use the tray menu, or press `Ctrl+Alt+Shift+Q`. Turn on **Start with Windows** on the Settings Home page for the selected config. The daemon's CLI alternative is `wiri.exe --register-autostart`; it writes only to your per-user Run key.
 
 wiri normally reads `%APPDATA%\wiri\config.kdl`. Use [native Settings](docs/NATIVE-SETTINGS.md) for common changes, or edit the KDL directly. The full walkthrough is in [docs/QUICKSTART.md](docs/QUICKSTART.md).
 

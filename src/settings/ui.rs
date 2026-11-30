@@ -1,14 +1,22 @@
 //! On-demand Win32 settings. All IPC runs on a bounded worker.
+//!
+//! Every interactive element is a standard control, so keyboard, focus and UI
+//! Automation stay native.  Cards, input frames, buttons, switches and the shortcut
+//! guide are owner-drawn through `guide_paint::Surface`: antialiased shapes and
+//! text painted offscreen and copied in one step, so corners stay smooth at any
+//! scale and nothing flickers.
 use super::{
     controller::{self, RuntimeSnapshot},
     document::SettingsDocument,
     fields::{self, FieldKind, Values},
     theme::{Appearance, Theme},
 };
+use crate::overlay::guide_paint::{self, blend, rgb, Palette, Surface};
+use crate::overlay::shortcut_guide::{self, Guide, Section};
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -48,7 +56,7 @@ const PAGES: [&str; 6] = [
 const DESCRIPTIONS: [&str; 6] = [
     "Your windows, arranged your way.",
     "Spacing, column sizes and the details around each window.",
-    "Choose how you move between windows.",
+    "How you move between windows, and every shortcut Wiri knows.",
     "Decide where applications open and how they are arranged.",
     "Workspace defaults and the displays Wiri can see.",
     "Configuration health, installed build and useful locations.",
@@ -68,6 +76,8 @@ const CHORD: usize = 111;
 const ACTION: usize = 112;
 const REPLACE: usize = 113;
 const STAGE: usize = 114;
+/// The words beside the Replace checkbox; clicking them toggles it.
+const REPLACE_LABEL: usize = 115;
 const RULE_LIST: usize = 120;
 const RULE_EDIT: usize = 121;
 const APP_ID: usize = 122;
@@ -79,12 +89,321 @@ const PREVIEW_RULE: usize = 127;
 const EDIT_COMMON: usize = 128;
 const NEW_RULE: usize = 129;
 const HOME_SURFACE: usize = 130;
+const GUIDE_HOME: usize = 131;
+const GUIDE_FULL: usize = 132;
 const GO_LAYOUT: usize = 140;
 const GO_SHORTCUTS: usize = 141;
 const GO_APPLICATIONS: usize = 142;
 const ALL_SHORTCUTS: usize = 143;
 const FIELD_BASE: usize = 200;
+/// Owner-drawn frame around the edit control whose id is added.
+const FRAME_BASE: usize = 1000;
+/// Color swatch inside the frame of the edit control whose id is added.
+const SWATCH_BASE: usize = 2000;
+/// Card backgrounds, numbered per page.
+const CARD_BASE: usize = 3000;
 const WORKER_REPLY: u32 = WM_APP + 31;
+/// Rebuild the page (the shortcut guide needs a different number of columns).
+const REBUILD: u32 = WM_APP + 32;
+const SS_OWNERDRAW_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x0d);
+const SS_RIGHT_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x02);
+const SS_NOTIFY_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x100);
+/// Window geometry in 96-dpi units: the content column and the footer band.
+const CONTENT_X: i32 = 228;
+const RIGHT: i32 = 28;
+const PANEL_Y: i32 = 108;
+const FOOTER_H: i32 = 64;
+/// Right inset of controls on a card, measured from the panel's right edge.
+const INSET: i32 = 26;
+/// Segoe Fluent Icons (or MDL2 Assets) glyphs for the navigation.
+const NAV_ICONS: [&str; 6] = [
+    "\u{E80F}", "\u{E8A9}", "\u{E765}", "\u{E71D}", "\u{E7F4}", "\u{E9D9}",
+];
+const CHEVRON_DOWN: &str = "\u{E70D}";
+
+/// Settings grouped under headings, page by page (page, heading, field keys).
+const GROUPS: &[(usize, &str, &[&str])] = &[
+    (1, "Spacing", &["inner_gaps", "outer_gaps"]),
+    (
+        1,
+        "Columns",
+        &["column_width_mode", "column_width", "default_column_width"],
+    ),
+    (1, "Border", &["border_width", "border_color_focused"]),
+    (1, "Focus ring", &["focus_ring_width", "focus_ring_color"]),
+    (1, "Motion", &["animations_enabled", "animation_slowdown"]),
+    (2, "Keyboard", &["mod_key", "show_startup_help"]),
+    (
+        2,
+        "Mouse",
+        &["focus_follows_mouse", "focus_delay_ms", "warp_on_focus"],
+    ),
+    (
+        4,
+        "Workspaces",
+        &[
+            "max_visible_columns",
+            "center_focused_column",
+            "empty_workspace_above_first",
+            "unified_grid",
+        ],
+    ),
+];
+
+/// The words a choice shows; the stored value stays the config's own word.
+fn choice_label(value: &str) -> String {
+    match value {
+        "proportional" => "Proportional",
+        "fixed" => "Fixed width",
+        "ctrl-alt" => "Ctrl + Alt",
+        "alt" => "Alt",
+        "ctrl" => "Ctrl",
+        "super" => "Windows key",
+        "win-alt" => "Windows + Alt",
+        "ctrl-shift" => "Ctrl + Shift",
+        "never" => "Never",
+        "always" => "Always",
+        "on-overflow" => "When columns overflow",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Plain words for a bind action name (`focus-column-left` -> "Focus left").
+fn action_label(name: &str) -> String {
+    crate::input::parse_action_name(name, &[])
+        .and_then(|action| shortcut_guide::describe(&action))
+        .unwrap_or_else(|| name.to_string())
+}
+
+fn is_color_field(key: &str) -> bool {
+    key.contains("color")
+}
+
+/// `#RRGGBB` or `#RRGGBBAA` as 0xRRGGBB.
+fn parse_hex(value: &str) -> Option<u32> {
+    let hex = value.trim().strip_prefix('#')?;
+    if !(hex.len() == 6 || hex.len() == 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(&hex[..6], 16).ok()
+}
+
+fn crlf(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+fn cref(rgb: u32) -> COLORREF {
+    COLORREF(((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff))
+}
+
+fn luminance(rgb: u32) -> f64 {
+    let lin = |c: u32| {
+        let v = c as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin((rgb >> 16) & 0xff) + 0.7152 * lin((rgb >> 8) & 0xff) + 0.0722 * lin(rgb & 0xff)
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The page's colors as 0xRRGGBB, derived from the Windows theme.
+#[derive(Clone, Copy)]
+struct Colors {
+    canvas: u32,
+    surface: u32,
+    field: u32,
+    text: u32,
+    muted: u32,
+    accent: u32,
+    accent_text: u32,
+    selection: u32,
+    selection_text: u32,
+    /// Card edges and dividers (decorative).
+    line: u32,
+    /// The soft outline of a text box or choice.
+    frame: u32,
+    /// Boundaries that must stay visible (3:1): switch tracks, field underlines.
+    strong: u32,
+    /// The selected navigation item.
+    nav: u32,
+    link: u32,
+    ok: u32,
+    warn: u32,
+    dark: bool,
+    hc: bool,
+}
+
+impl Colors {
+    fn new(t: &Theme) -> Self {
+        let (canvas, surface, field) = (rgb(t.canvas), rgb(t.surface), rgb(t.raised));
+        let (text, muted, accent) = (rgb(t.text), rgb(t.muted), rgb(t.accent));
+        let strong = rgb(t.border);
+        if t.high_contrast {
+            return Self {
+                canvas,
+                surface,
+                field,
+                text,
+                muted,
+                accent,
+                accent_text: rgb(t.accent_text),
+                selection: rgb(t.selection),
+                selection_text: rgb(t.selection_text),
+                line: strong,
+                frame: strong,
+                strong,
+                nav: rgb(t.selection),
+                link: accent,
+                ok: text,
+                warn: text,
+                dark: t.dark,
+                hc: true,
+            };
+        }
+        // Links stay readable whatever the accent: step toward the text color.
+        let mut link = if t.dark {
+            blend(accent, 0xff_ff_ff, 0.45)
+        } else {
+            blend(accent, 0, 0.15)
+        };
+        for _ in 0..10 {
+            if contrast(link, surface) >= 4.5 && contrast(link, canvas) >= 4.5 {
+                break;
+            }
+            link = blend(link, text, 0.2);
+        }
+        Self {
+            canvas,
+            surface,
+            field,
+            text,
+            muted,
+            accent,
+            accent_text: rgb(t.accent_text),
+            selection: rgb(t.selection),
+            selection_text: rgb(t.selection_text),
+            line: if t.dark {
+                blend(surface, 0, 0.32)
+            } else {
+                blend(surface, text, 0.10)
+            },
+            frame: blend(field, text, if t.dark { 0.12 } else { 0.14 }),
+            strong,
+            nav: blend(canvas, text, if t.dark { 0.075 } else { 0.06 }),
+            link,
+            ok: if t.dark { 0x6c_cb_5f } else { 0x10_7c_10 },
+            warn: if t.dark { 0xf7_b9_55 } else { 0x9d_5d_00 },
+            dark: t.dark,
+            hc: false,
+        }
+    }
+    /// Fill of a secondary button drawn on `bg`.
+    fn button(&self, bg: u32) -> u32 {
+        if self.hc {
+            bg
+        } else if self.dark {
+            blend(bg, 0xff_ff_ff, 0.065)
+        } else {
+            blend(0xff_ff_ff, self.text, 0.012)
+        }
+    }
+    fn button_border(&self, fill: u32) -> u32 {
+        if self.hc {
+            self.text
+        } else if self.dark {
+            blend(fill, 0xff_ff_ff, 0.09)
+        } else {
+            blend(fill, self.text, 0.15)
+        }
+    }
+}
+
+/// Short summaries of the manager's outputs reply ("DISPLAY1  1440 × 900 at 200%").
+fn describe_outputs(raw: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.to_string();
+    };
+    let value = value.get("result").unwrap_or(&value);
+    let map = value.get("outputs").unwrap_or(value);
+    let mut lines = Vec::new();
+    if let Some(outputs) = map.as_object() {
+        for (name, output) in outputs {
+            let logical = &output["logical"];
+            let size = match (logical["width"].as_u64(), logical["height"].as_u64()) {
+                (Some(w), Some(h)) => format!("{w} × {h}"),
+                _ => "size unknown".into(),
+            };
+            let scale = logical["scale"]
+                .as_f64()
+                .map(|s| format!(" at {}%", (s * 100.0).round()))
+                .unwrap_or_default();
+            let model = [output["make"].as_str(), output["model"].as_str()]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let model = if model.is_empty() {
+                String::new()
+            } else {
+                format!("   {model}")
+            };
+            lines.push(format!("{name}   {size}{scale}{model}"));
+        }
+    }
+    if lines.is_empty() {
+        raw.to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Short summaries of the workspaces reply ("Workspace 2 on DISPLAY1, active").
+fn describe_workspaces(raw: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.to_string();
+    };
+    let value = value.get("result").unwrap_or(&value);
+    let Some(list) = value.get("workspaces").and_then(|w| w.as_array()) else {
+        return raw.to_string();
+    };
+    let lines: Vec<String> = list
+        .iter()
+        .map(|w| {
+            let number = w["idx"]
+                .as_u64()
+                .map(|i| i.to_string())
+                .unwrap_or_else(|| "?".into());
+            let name = w["name"]
+                .as_str()
+                .map(|n| format!(" “{n}”"))
+                .unwrap_or_default();
+            let output = w["output"].as_str().unwrap_or("an unknown display");
+            let state = if w["is_focused"].as_bool() == Some(true) {
+                ", focused"
+            } else if w["is_active"].as_bool() == Some(true) {
+                ", active"
+            } else {
+                ""
+            };
+            format!("Workspace {number}{name} on {output}{state}")
+        })
+        .collect();
+    if lines.is_empty() {
+        "No workspaces reported.".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
 enum Work {
     Refresh,
     Start,
@@ -144,6 +463,10 @@ struct Child {
     width: i32,
     height: i32,
     combo: bool,
+    /// Sits on a card, so its background is the card surface.
+    card: bool,
+    /// `x` is the margin from the panel's right edge.
+    right: bool,
 }
 struct Brush(HBRUSH);
 impl Brush {
@@ -161,12 +484,14 @@ impl Drop for Brush {
 struct Paint {
     canvas: Brush,
     surface: Brush,
+    field: Brush,
 }
 impl Paint {
     unsafe fn new(theme: Theme) -> Self {
         Self {
             canvas: Brush::new(theme.canvas),
             surface: Brush::new(theme.surface),
+            field: Brush::new(theme.raised),
         }
     }
 }
@@ -190,6 +515,14 @@ struct App {
     font: HFONT,
     heading_font: HFONT,
     small_font: HFONT,
+    title_font: HFONT,
+    section_font: HFONT,
+    mono_font: HFONT,
+    /// Navigation icons and the choice chevron; `has_icons` is false when neither
+    /// icon font is installed (the navigation then shows words only).
+    icon_font: HFONT,
+    glyph_font: HFONT,
+    has_icons: bool,
     brand: HWND,
     byline: HWND,
     dpi: u32,
@@ -229,6 +562,21 @@ struct App {
     appearance: Appearance,
     theme: Theme,
     paint: Option<Paint>,
+    /// On/off state of the owner-drawn switches on this page, by control id.
+    switches: BTreeMap<usize, bool>,
+    /// Buttons on this page drawn as text links.
+    links: BTreeSet<usize>,
+    /// The guide for the saved configuration (what the manager registers).
+    guide: Option<Guide>,
+    /// The sections the page's guide card paints, and in how many columns.
+    guide_sections: Vec<Section>,
+    guide_cols: usize,
+    /// Where "All shortcuts" and the rule form start, for the jump links.
+    guide_y: i32,
+    form_y: i32,
+    cards: usize,
+    /// The panel had room for notes beside headings when the page was built.
+    wide: bool,
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -255,6 +603,14 @@ unsafe fn set_checked(hwnd: HWND, b: bool) {
         }),
         LPARAM(0),
     );
+}
+unsafe fn class_name(hwnd: HWND) -> String {
+    let mut name = [0u16; 32];
+    let n = GetClassNameW(hwnd, &mut name);
+    String::from_utf16_lossy(&name[..n.max(0) as usize])
+}
+fn switch_text(name: &str, on: bool) -> String {
+    format!("{name}: {}", if on { "On" } else { "Off" })
 }
 impl App {
     fn new(o: &Options, offline: bool) -> Self {
@@ -289,6 +645,12 @@ impl App {
             font: HFONT::default(),
             heading_font: HFONT::default(),
             small_font: HFONT::default(),
+            title_font: HFONT::default(),
+            section_font: HFONT::default(),
+            mono_font: HFONT::default(),
+            icon_font: HFONT::default(),
+            glyph_font: HFONT::default(),
+            has_icons: false,
             dpi: o.dpi.max(96),
             forced_dpi: o.dpi != 0,
             page: o.page.min(5),
@@ -320,7 +682,7 @@ impl App {
             snapshot: RuntimeSnapshot {
                 stopped: offline,
                 message: if offline {
-                    "Offline preview · the window manager has not been started.".into()
+                    "Preview only. The window manager was not started.".into()
                 } else {
                     "Checking Wiri…".into()
                 },
@@ -329,23 +691,38 @@ impl App {
             worker: None,
             busy: false,
             offline,
-            status: "Changes stay in this window until you save.".into(),
+            status: String::new(),
             rebuilding: false,
             appearance: o.appearance,
             theme: Theme::load(o.appearance),
             paint: None,
+            switches: BTreeMap::new(),
+            links: BTreeSet::new(),
+            guide: None,
+            guide_sections: Vec::new(),
+            guide_cols: 1,
+            guide_y: 0,
+            form_y: 0,
+            cards: 0,
+            wide: true,
         }
     }
     fn scale(&self, n: i32) -> i32 {
         (n * self.dpi as i32 + 48) / 96
     }
-    unsafe fn make_font(&self, pixels: i32, bold: bool) -> HFONT {
+    fn px(&self, n: f64) -> f64 {
+        n * self.dpi as f64 / 96.0
+    }
+    fn line_width(&self) -> f64 {
+        (self.dpi as f64 / 96.0).round().max(1.0)
+    }
+    unsafe fn make_face(&self, pixels: i32, weight: i32, face: PCWSTR) -> HFONT {
         CreateFontW(
             -self.scale(pixels),
             0,
             0,
             0,
-            if bold { 600 } else { 400 },
+            weight,
             0,
             0,
             0,
@@ -354,8 +731,64 @@ impl App {
             CLIP_DEFAULT_PRECIS.0 as u32,
             CLEARTYPE_QUALITY.0 as u32,
             DEFAULT_PITCH.0 as u32,
-            w!("Segoe UI"),
+            face,
         )
+    }
+    unsafe fn make_font(&self, pixels: i32, weight: i32) -> HFONT {
+        self.make_face(pixels, weight, w!("Segoe UI"))
+    }
+    /// An icon font when one is installed: Segoe Fluent Icons (Windows 11) or
+    /// Segoe MDL2 Assets (Windows 10).  GDI silently substitutes a missing face,
+    /// so the face actually selected is compared.
+    unsafe fn make_icon_font(&self, pixels: i32) -> (HFONT, bool) {
+        for (face, name) in [
+            (w!("Segoe Fluent Icons"), "Segoe Fluent Icons"),
+            (w!("Segoe MDL2 Assets"), "Segoe MDL2 Assets"),
+        ] {
+            let font = self.make_face(pixels, 400, face);
+            let dc = CreateCompatibleDC(HDC::default());
+            let old = SelectObject(dc, font);
+            let mut buffer = [0u16; 64];
+            let n = GetTextFaceW(dc, Some(&mut buffer)).max(0) as usize;
+            SelectObject(dc, old);
+            let _ = DeleteDC(dc);
+            let got: String = String::from_utf16_lossy(&buffer[..n.min(64)])
+                .trim_end_matches('\0')
+                .to_string();
+            if got.eq_ignore_ascii_case(name) {
+                return (font, true);
+            }
+            let _ = DeleteObject(font);
+        }
+        (self.make_font(pixels, 400), false)
+    }
+    /// Create the page fonts for the current DPI; returns the previous ones.
+    unsafe fn make_fonts(&mut self) -> [HFONT; 8] {
+        let old = self.fonts();
+        self.font = self.make_font(14, 400);
+        self.heading_font = self.make_font(28, 600);
+        self.small_font = self.make_font(12, 400);
+        self.title_font = self.make_font(20, 600);
+        self.section_font = self.make_font(15, 600);
+        self.mono_font = self.make_face(13, 400, w!("Consolas"));
+        let (icons, has_icons) = self.make_icon_font(16);
+        let (glyphs, _) = self.make_icon_font(11);
+        self.icon_font = icons;
+        self.glyph_font = glyphs;
+        self.has_icons = has_icons;
+        old
+    }
+    fn fonts(&self) -> [HFONT; 8] {
+        [
+            self.font,
+            self.heading_font,
+            self.small_font,
+            self.title_font,
+            self.section_font,
+            self.mono_font,
+            self.icon_font,
+            self.glyph_font,
+        ]
     }
     unsafe fn control(
         &self,
@@ -377,11 +810,7 @@ impl App {
             _ => style,
         };
         let hwnd = CreateWindowExW(
-            if class.to_string().unwrap_or_default() == "EDIT" {
-                WS_EX_CLIENTEDGE
-            } else {
-                WINDOW_EX_STYLE(0)
-            },
+            WINDOW_EX_STYLE(0),
             class,
             PCWSTR(wide(value).as_ptr()),
             WS_CHILD | WS_VISIBLE | style,
@@ -401,17 +830,21 @@ impl App {
                 hwnd,
                 LB_SETITEMHEIGHT,
                 WPARAM(0),
-                LPARAM(self.scale(26) as isize),
+                LPARAM(self.scale(30) as isize),
             );
         } else if name == "COMBOBOX" {
-            for index in [usize::MAX, 0] {
-                SendMessageW(
-                    hwnd,
-                    CB_SETITEMHEIGHT,
-                    WPARAM(index),
-                    LPARAM(self.scale(24) as isize),
-                );
-            }
+            SendMessageW(
+                hwnd,
+                CB_SETITEMHEIGHT,
+                WPARAM(usize::MAX),
+                LPARAM(self.scale(26) as isize),
+            );
+            SendMessageW(
+                hwnd,
+                CB_SETITEMHEIGHT,
+                WPARAM(0),
+                LPARAM(self.scale(28) as isize),
+            );
             SetWindowSubclass(hwnd, Some(combo_proc), 1, self.hwnd.0 as usize).ok()?;
         }
         Ok(hwnd)
@@ -461,7 +894,6 @@ impl App {
             self.status_label,
             self.save_button,
             self.revert_button,
-            self.refresh_button,
         ]
         .into_iter()
         .chain(self.children.iter().map(|c| c.hwnd))
@@ -474,9 +906,7 @@ impl App {
         if !self.forced_dpi {
             self.dpi = GetDpiForWindow(self.hwnd).max(96);
         }
-        self.font = self.make_font(14, false);
-        self.heading_font = self.make_font(28, true);
-        self.small_font = self.make_font(12, false);
+        self.make_fonts();
         self.paint = Some(Paint::new(self.theme));
         self.theme.apply_titlebar(self.hwnd);
         self.brand = self.control(self.hwnd, w!("STATIC"), "Wiri", WINDOW_STYLE(0), 0)?;
@@ -490,7 +920,7 @@ impl App {
         SendMessageW(
             self.brand,
             WM_SETFONT,
-            WPARAM(self.heading_font.0 as usize),
+            WPARAM(self.title_font.0 as usize),
             LPARAM(0),
         );
         SendMessageW(
@@ -518,7 +948,7 @@ impl App {
             self.nav,
             LB_SETITEMHEIGHT,
             WPARAM(0),
-            LPARAM(self.scale(38) as isize),
+            LPARAM(self.scale(36) as isize),
         );
         SendMessageW(self.nav, LB_SETCURSEL, WPARAM(self.page), LPARAM(0));
         self.title = self.control(
@@ -573,19 +1003,47 @@ impl App {
         )?;
         self.revert_button =
             self.control(self.hwnd, w!("BUTTON"), "&Revert", WS_TABSTOP, REVERT)?;
-        self.refresh_button = self.control(
-            self.hwnd,
-            w!("BUTTON"),
-            "Re&fresh status",
-            WS_TABSTOP,
-            REFRESH,
-        )?;
+        // Refresh sits in the page header on the pages that show live state
+        // (Home, Displays, Diagnostics). It stays a direct child of this window
+        // with id 103: the desktop CI test clicks it through GetDlgItem.
+        self.refresh_button =
+            self.control(self.hwnd, w!("BUTTON"), "Re&fresh", WS_TABSTOP, REFRESH)?;
         self.build_page()?;
         if !self.offline {
             self.worker = Some(Worker::new(self.hwnd, self.path.clone())?);
             self.queue(Work::Refresh);
         }
         Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn child_ex(
+        &mut self,
+        class: PCWSTR,
+        value: &str,
+        style: WINDOW_STYLE,
+        id: usize,
+        r: (i32, i32, i32, i32),
+        card: bool,
+        right: bool,
+    ) -> Result<HWND> {
+        let hwnd = self.control(self.panel, class, value, style, id)?;
+        if id != 0 {
+            self.controls.insert(id, hwnd);
+        }
+        let combo = class.to_string().unwrap_or_default() == "COMBOBOX";
+        let height = if combo { 32 } else { r.3 };
+        self.children.push(Child {
+            hwnd,
+            x: r.0,
+            y: r.1,
+            width: r.2,
+            height,
+            combo,
+            card,
+            right,
+        });
+        self.content_height = self.content_height.max(r.1 + height + 16);
+        Ok(hwnd)
     }
     unsafe fn child(
         &mut self,
@@ -595,124 +1053,305 @@ impl App {
         id: usize,
         r: (i32, i32, i32, i32),
     ) -> Result<HWND> {
-        let hwnd = self.control(self.panel, class, value, style, id)?;
-        if id != 0 {
-            self.controls.insert(id, hwnd);
-        }
-        let combo = class.to_string().unwrap_or_default() == "COMBOBOX";
-        let height = if combo { 28 } else { r.3 };
-        self.children.push(Child {
-            hwnd,
-            x: r.0,
-            y: r.1,
-            width: r.2,
-            height,
-            combo,
-        });
-        self.content_height = self.content_height.max(r.1 + height + 16);
+        self.child_ex(class, value, style, id, r, false, false)
+    }
+    /// A rounded card behind the controls created after it.
+    unsafe fn card(&mut self, y: i32, height: i32) -> Result<()> {
+        self.cards += 1;
+        self.child(
+            w!("STATIC"),
+            "",
+            SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+            CARD_BASE + self.cards,
+            (0, y, -8, height),
+        )?;
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn label(
+        &mut self,
+        value: &str,
+        r: (i32, i32, i32, i32),
+        font: HFONT,
+        card: bool,
+        right: bool,
+        align_right: bool,
+    ) -> Result<HWND> {
+        let style = if align_right {
+            SS_RIGHT_STYLE
+        } else {
+            WINDOW_STYLE(0)
+        };
+        let hwnd = self.child_ex(w!("STATIC"), value, style, 0, r, card, right)?;
+        SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
         Ok(hwnd)
     }
+    unsafe fn heading(&mut self, value: &str, y: i32) -> Result<()> {
+        self.heading_beside(value, y, 8)
+    }
+    /// A heading that leaves `reserve` units at the right of its row for a link
+    /// or note.  Statics paint opaquely, so overlapping siblings would hide
+    /// whichever painted first.
+    unsafe fn heading_beside(&mut self, value: &str, y: i32, reserve: i32) -> Result<()> {
+        self.label(
+            value,
+            (2, y, -reserve, 26),
+            self.section_font,
+            false,
+            false,
+            false,
+        )?;
+        Ok(())
+    }
     unsafe fn note(&mut self, value: &str, y: i32, height: i32) -> Result<()> {
-        self.child(w!("STATIC"), value, WINDOW_STYLE(0), 0, (0, y, -8, height))?;
+        self.label(
+            value,
+            (2, y, -8, height),
+            self.small_font,
+            false,
+            false,
+            false,
+        )?;
         Ok(())
     }
     unsafe fn button(&mut self, value: &str, id: usize, x: i32, y: i32, width: i32) -> Result<()> {
         self.child(w!("BUTTON"), value, WS_TABSTOP, id, (x, y, width, 32))?;
         Ok(())
     }
-    unsafe fn edit(
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn button_right(
         &mut self,
         value: &str,
         id: usize,
+        margin: i32,
         y: i32,
-        height: i32,
-        readonly: bool,
-    ) -> Result<()> {
-        self.child(
-            w!("EDIT"),
-            &value.replace('\n', "\r\n").replace("\r\r\n", "\r\n"),
-            WS_TABSTOP
-                | WS_VSCROLL
-                | WINDOW_STYLE(
-                    (ES_MULTILINE
-                        | ES_AUTOVSCROLL
-                        | ES_WANTRETURN
-                        | if readonly { ES_READONLY } else { 0 }) as u32,
-                ),
+        width: i32,
+        card: bool,
+    ) -> Result<HWND> {
+        self.child_ex(
+            w!("BUTTON"),
+            value,
+            WS_TABSTOP,
             id,
-            (0, y, -8, height),
+            (margin, y, width, 32),
+            card,
+            true,
+        )
+    }
+    /// A text link at the right end of a heading row.
+    unsafe fn link_right(&mut self, value: &str, id: usize, y: i32, width: i32) -> Result<HWND> {
+        self.links.insert(id);
+        self.button_right(value, id, 8, y, width, false)
+    }
+    /// A framed single-line text box, right-aligned on its card.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text_input(
+        &mut self,
+        id: usize,
+        value: &str,
+        margin: i32,
+        y: i32,
+        width: i32,
+        swatch: bool,
+        card: bool,
+    ) -> Result<()> {
+        self.child_ex(
+            w!("STATIC"),
+            "",
+            SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+            FRAME_BASE + id,
+            (margin, y, width, 32),
+            card,
+            true,
+        )?;
+        let mut edit_width = width - 22;
+        if swatch {
+            self.child_ex(
+                w!("STATIC"),
+                "",
+                SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+                SWATCH_BASE + id,
+                (margin + width - 10 - 18, y + 7, 18, 18),
+                card,
+                true,
+            )?;
+            edit_width -= 26;
+        }
+        self.child_ex(
+            w!("EDIT"),
+            value,
+            WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            id,
+            (margin + 11, y + 7, edit_width, 19),
+            card,
+            true,
         )?;
         Ok(())
     }
-    unsafe fn field(&mut self, index: usize, y: i32) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn switch(
+        &mut self,
+        id: usize,
+        on: bool,
+        name: &str,
+        margin: i32,
+        y: i32,
+        card: bool,
+    ) -> Result<HWND> {
+        self.switches.insert(id, on);
+        self.child_ex(
+            w!("BUTTON"),
+            &switch_text(name, on),
+            WS_TABSTOP,
+            id,
+            (margin, y, 104, 32),
+            card,
+            true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn combo(
+        &mut self,
+        id: usize,
+        items: &[String],
+        selected: usize,
+        margin: i32,
+        y: i32,
+        width: i32,
+        card: bool,
+    ) -> Result<HWND> {
+        let hwnd = self.child_ex(
+            w!("COMBOBOX"),
+            "",
+            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            id,
+            (margin, y, width, 240),
+            card,
+            true,
+        )?;
+        for item in items {
+            SendMessageW(
+                hwnd,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(wide(item).as_ptr() as isize),
+            );
+        }
+        SendMessageW(hwnd, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+        Ok(hwnd)
+    }
+    /// A setting card: the words on the left, room for a control on the right.
+    unsafe fn setting_row(&mut self, label: &str, hint: &str, y: i32, height: i32) -> Result<()> {
+        self.card(y, height)?;
+        self.label(label, (18, y + 12, -262, 22), self.font, true, false, false)?;
+        if !hint.is_empty() {
+            self.label(
+                hint,
+                (18, y + 34, -262, 20),
+                self.small_font,
+                true,
+                false,
+                false,
+            )?;
+        }
+        Ok(())
+    }
+    unsafe fn field(&mut self, index: usize, y: i32) -> Result<i32> {
         let f = fields::FIELDS[index];
         let id = FIELD_BASE + index;
-        self.child(w!("STATIC"), f.label, WINDOW_STYLE(0), 0, (0, y, 228, 23))?;
+        self.setting_row(f.label, f.hint, y, 64)?;
         let value = self.draft.get(f.key).cloned().unwrap_or_default();
         match f.kind {
             FieldKind::Text => {
-                self.child(
-                    w!("EDIT"),
-                    &value,
-                    WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-                    id,
-                    (230, y, 208, 27),
-                )?;
+                self.text_input(id, &value, INSET, y + 16, 220, is_color_field(f.key), true)?;
             }
             FieldKind::Boolean => {
-                let hwnd = self.child(
-                    w!("BUTTON"),
-                    "Enabled",
-                    WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-                    id,
-                    (230, y, 208, 27),
-                )?;
-                set_checked(hwnd, value == "true");
+                self.switch(id, value == "true", f.label, INSET, y + 16, true)?;
             }
             FieldKind::Choice(choices) => {
-                let hwnd = self.child(
-                    w!("COMBOBOX"),
-                    "",
-                    WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-                    id,
-                    (230, y, 208, 240),
-                )?;
-                for c in choices {
-                    SendMessageW(
-                        hwnd,
-                        CB_ADDSTRING,
-                        WPARAM(0),
-                        LPARAM(wide(c).as_ptr() as isize),
-                    );
-                }
-                let selected = if let Some(i) = choices.iter().position(|v| *v == value) {
-                    i
-                } else {
-                    SendMessageW(
-                        hwnd,
-                        CB_ADDSTRING,
-                        WPARAM(0),
-                        LPARAM(wide(&value).as_ptr() as isize),
-                    );
-                    choices.len()
+                let mut items: Vec<String> = choices.iter().map(|c| choice_label(c)).collect();
+                let selected = match choices.iter().position(|v| *v == value) {
+                    Some(i) => i,
+                    None => {
+                        // A valid alias the list does not name keeps its own word.
+                        items.push(value.clone());
+                        choices.len()
+                    }
                 };
-                SendMessageW(hwnd, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+                self.combo(id, &items, selected, INSET, y + 16, 220, true)?;
             }
         }
-        let hint = self.child(
+        Ok(y + 68)
+    }
+    /// The page's settings, one card each, under their group headings.
+    unsafe fn grouped_fields(&mut self, page: usize, mut y: i32) -> Result<i32> {
+        for (_, title, keys) in GROUPS.iter().filter(|g| g.0 == page) {
+            self.heading(title, y)?;
+            y += 34;
+            for key in keys.iter() {
+                if let Some(index) = fields::FIELDS.iter().position(|f| f.key == *key) {
+                    y = self.field(index, y)?;
+                }
+            }
+            y += 18;
+        }
+        Ok(y)
+    }
+    /// The scroll panel's width in device pixels (it reaches 8 px into the right
+    /// margin, so cards end on the header's right edge while no scroll bar shows).
+    fn panel_width_px(&self) -> i32 {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+        }
+        (r.right - self.scale(CONTENT_X) - self.scale(RIGHT) + self.scale(8)).max(self.scale(200))
+    }
+    /// Whether the panel has room for the notes beside section headings.
+    fn is_wide(&self) -> bool {
+        self.panel_width_px() * 96 / self.dpi.max(96) as i32 >= 640
+    }
+    /// Inner width of a guide card in device pixels, leaving room for a scroll bar.
+    fn guide_inner_px(&self) -> i32 {
+        let scrollbar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
+        (self.panel_width_px() - self.scale(8) - self.scale(36) - scrollbar).max(self.scale(120))
+    }
+    fn guide_columns(&self, sections: &[Section], home: bool) -> usize {
+        let scale = self.dpi as f64 / 96.0;
+        let inner = self.guide_inner_px();
+        if home {
+            // Home's short list always reads best in two columns when they fit at all.
+            if inner >= self.scale(600) {
+                2
+            } else {
+                1
+            }
+        } else {
+            guide_paint::block_columns(sections, scale, inner, 2)
+        }
+    }
+    /// A card that paints `sections` with the shortcut guide's painter; returns its bottom.
+    unsafe fn guide_card(&mut self, id: usize, sections: Vec<Section>, y: i32) -> Result<i32> {
+        let home = id == GUIDE_HOME;
+        let cols = self.guide_columns(&sections, home);
+        let scale = self.dpi as f64 / 96.0;
+        let height_px = guide_paint::block_height(&sections, scale, cols);
+        let height = (height_px * 96 + self.dpi as i32 - 1) / self.dpi as i32 + 32;
+        self.guide_sections = sections;
+        self.guide_cols = cols;
+        self.child(
             w!("STATIC"),
-            f.hint,
-            WINDOW_STYLE(0),
-            0,
-            (0, y + 29, -8, 27),
+            "",
+            SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+            id,
+            (0, y, -8, height),
         )?;
-        SendMessageW(
-            hint,
-            WM_SETFONT,
-            WPARAM(self.small_font.0 as usize),
-            LPARAM(0),
-        );
-        Ok(())
+        Ok(y + height)
+    }
+    fn mod_line(&self) -> String {
+        match self.guide.as_ref() {
+            Some(g) if !g.mod_keys.is_empty() => format!("Mod is {}", g.mod_keys.join(" + ")),
+            _ => String::new(),
+        }
     }
     unsafe fn build_page(&mut self) -> Result<()> {
         self.rebuilding = true;
@@ -720,351 +1359,519 @@ impl App {
             let _ = DestroyWindow(c.hwnd);
         }
         self.controls.clear();
+        self.switches.clear();
+        self.links.clear();
+        self.guide_sections.clear();
         self.content_height = 0;
         self.scroll = 0;
+        self.cards = 0;
+        self.wide = self.is_wide();
+        self.guide = self.document.as_ref().map(|d| {
+            let prefix = crate::input::mod_key_flags(&d.config.input.mod_key)
+                .unwrap_or(crate::input::DEFAULT_MOD_KEY);
+            shortcut_guide::build(
+                &crate::backend::message_loop::config_bindings(&d.config),
+                prefix,
+            )
+        });
         set_text(self.title, PAGES[self.page]);
         set_text(self.subtitle, DESCRIPTIONS[self.page]);
+        let _ = ShowWindow(
+            self.refresh_button,
+            if matches!(self.page, 0 | 4 | 5) {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         let result = self.page_contents();
+        self.order_decorations();
         self.rebuilding = false;
         result?;
         self.layout()
     }
+    /// Cards at the bottom of the z-order, input frames just above them, every
+    /// other control above both.  The decorations clip their siblings
+    /// (WS_CLIPSIBLINGS excludes siblings higher in the z-order), so each paints
+    /// only around the controls that sit on it.  Tab order is unchanged: only
+    /// controls without a tab stop move.
+    unsafe fn order_decorations(&self) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW;
+        let is_frame = |id: usize| (FRAME_BASE..SWATCH_BASE).contains(&id);
+        let is_card =
+            |id: usize| id > CARD_BASE || matches!(id, HOME_SURFACE | GUIDE_HOME | GUIDE_FULL);
+        for (id, hwnd) in &self.controls {
+            if is_frame(*id) {
+                let _ = SetWindowPos(*hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            }
+        }
+        for (id, hwnd) in &self.controls {
+            if is_card(*id) {
+                let _ = SetWindowPos(*hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            }
+        }
+    }
     unsafe fn page_contents(&mut self) -> Result<()> {
         if self.document.is_none() && self.page != 5 && self.page != 0 {
-            self.note("The configuration needs attention before it can be edited. Open Diagnostics for the validation error and file location.",0,86)?;
-            return self.button("Open config file", OPEN_CONFIG, 0, 102, 170);
+            self.setting_row(
+                "The configuration needs attention",
+                "Open Diagnostics for the validation error and the file location.",
+                0,
+                72,
+            )?;
+            self.button_right("Open config file", OPEN_CONFIG, INSET, 20, 170, true)?;
+            return Ok(());
         }
         match self.page {
-            0 => {
-                // SS_OWNERDRAW is 0x0d in the Win32 static-control contract.
-                self.child(
-                    w!("STATIC"),
-                    "",
-                    WINDOW_STYLE(0x0d),
-                    HOME_SURFACE,
-                    (0, 0, -8, 184),
-                )?;
-                let heading = if self.snapshot.stopped {
-                    "Ready when you are"
-                } else if self.snapshot.compatible {
-                    "Your windows, in order"
+            0 => self.build_home(),
+            1 => {
+                self.grouped_fields(1, 0)?;
+                Ok(())
+            }
+            2 => {
+                let y = self.grouped_fields(2, 0)?;
+                self.build_shortcuts(y)
+            }
+            3 => self.build_applications(),
+            4 => self.build_displays(),
+            _ => self.build_diagnostics(),
+        }
+    }
+    /// The Home status card's headline, detail line and state color.
+    fn runtime_line(&self) -> (String, String, u32) {
+        let c = Colors::new(&self.theme);
+        let s = &self.snapshot;
+        if s.compatible && !s.stopped {
+            let detail = s
+                .identity
+                .as_ref()
+                .map(|id| format!("{}, process {}", id.version, id.pid))
+                .unwrap_or_else(|| s.message.clone());
+            ("Wiri is running".into(), detail, c.ok)
+        } else if s.stopped {
+            let detail = if self.offline {
+                s.message.clone()
+            } else {
+                "Your windows stay where they are until you start it.".into()
+            };
+            ("Wiri is stopped".into(), detail, c.muted)
+        } else if self.busy {
+            ("Checking Wiri".into(), s.message.clone(), c.muted)
+        } else {
+            ("Wiri needs attention".into(), s.message.clone(), c.warn)
+        }
+    }
+    unsafe fn build_home(&mut self) -> Result<()> {
+        let (headline, detail, _) = self.runtime_line();
+        // The status is painted, and also the card's text for screen readers.
+        self.child(
+            w!("STATIC"),
+            &format!("{headline}. {detail}"),
+            SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+            HOME_SURFACE,
+            (0, 0, -8, 140),
+        )?;
+        let running = self.snapshot.compatible && !self.snapshot.stopped;
+        self.button_right("&Start Wiri", START, INSET, 24, 128, true)?;
+        self.button_right("S&top Wiri", STOP, INSET, 24, 128, true)?;
+        // One lifecycle button at a time: the one that makes sense now.
+        let _ = ShowWindow(
+            self.controls[&(if running { START } else { STOP })],
+            SW_HIDE,
+        );
+        let _ = EnableWindow(
+            self.controls[&START],
+            !self.busy && self.snapshot.stopped && !self.offline && self.document.is_some(),
+        );
+        let _ = EnableWindow(
+            self.controls[&STOP],
+            !self.busy && self.snapshot.compatible && !self.offline,
+        );
+        self.label(
+            "Start with Windows",
+            (20, 100, -160, 22),
+            self.font,
+            true,
+            false,
+            false,
+        )?;
+        let startup = self.switch(STARTUP, self.startup, "Start with Windows", INSET, 95, true)?;
+        let _ = EnableWindow(
+            startup,
+            self.startup_error.is_empty() && self.document.is_some(),
+        );
+
+        let mut y = 164;
+        // The "Mod is ..." note only when the row has room for it beside the heading.
+        let mod_line = self.mod_line();
+        let show_mod = !mod_line.is_empty() && self.wide;
+        self.heading_beside("Everyday shortcuts", y, if show_mod { 356 } else { 146 })?;
+        self.link_right("See all shortcuts", ALL_SHORTCUTS, y - 4, 130)?;
+        if show_mod {
+            self.label(
+                &mod_line,
+                (148, y + 4, 200, 20),
+                self.small_font,
+                false,
+                true,
+                true,
+            )?;
+        }
+        let rows = self
+            .guide
+            .as_ref()
+            .map(shortcut_guide::essentials)
+            .unwrap_or_default();
+        y += 34;
+        if rows.is_empty() {
+            let any = self.guide.as_ref().is_some_and(|g| !g.is_empty());
+            self.note(
+                if any {
+                    "None of the everyday actions has a shortcut. See all shortcuts lists yours."
                 } else {
-                    "Your workspace"
-                };
-                let heading =
-                    self.child(w!("STATIC"), heading, WINDOW_STYLE(0), 0, (18, 15, -26, 38))?;
-                SendMessageW(
-                    heading,
-                    WM_SETFONT,
-                    WPARAM(self.heading_font.0 as usize),
-                    LPARAM(0),
-                );
-                self.child(
-                    w!("STATIC"),
-                    &self.snapshot.message.clone(),
-                    WINDOW_STYLE(0),
-                    0,
-                    (18, 59, -26, 38),
-                )?;
-                self.button("&Start Wiri", START, 18, 104, 136)?;
-                self.button("S&top Wiri", STOP, 166, 104, 124)?;
-                let _ = EnableWindow(
-                    self.controls[&START],
-                    !self.busy && self.snapshot.stopped && !self.offline,
-                );
-                let _ = EnableWindow(
-                    self.controls[&STOP],
-                    !self.busy && self.snapshot.compatible && !self.offline,
-                );
-                let hwnd = self.child(
-                    w!("BUTTON"),
-                    "Start with Windows",
-                    WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-                    STARTUP,
-                    (18, 146, -26, 28),
-                )?;
-                set_checked(hwnd, self.startup);
-                let _ = EnableWindow(
-                    hwnd,
-                    self.startup_error.is_empty() && self.document.is_some(),
-                );
-                let _ = EnableWindow(
-                    self.controls[&START],
-                    !self.busy && self.snapshot.stopped && !self.offline && self.document.is_some(),
-                );
-                self.note("Make it yours", 207, 24)?;
-                self.button("Layout", GO_LAYOUT, 0, 239, 140)?;
-                self.button("Shortcuts", GO_SHORTCUTS, 152, 239, 140)?;
-                self.button("Application rules", GO_APPLICATIONS, 304, 239, 164)?;
-                self.note("Your shortcuts", 294, 24)?;
-                self.button("See all shortcuts", ALL_SHORTCUTS, 304, 287, 164)?;
-                self.child(
-                    w!("STATIC"),
-                    &self.shortcut_reference(true),
-                    WINDOW_STYLE(0),
-                    0,
-                    (0, 331, -8, 108),
-                )?;
-                if !self.startup_error.is_empty() || self.document.is_none() {
-                    self.status =
-                        "Configuration or startup needs attention. Open Diagnostics for details."
-                            .into();
-                }
-            }
-            1 | 2 | 4 => {
-                let indices: Vec<_> = fields::FIELDS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| f.page == self.page)
-                    .map(|(i, _)| i)
-                    .collect();
-                let mut y = 0;
-                for index in indices {
-                    self.field(index, y)?;
-                    y += 70;
-                }
-                if self.page == 2 {
-                    self.build_shortcuts(y + 12)?;
-                } else if self.page == 4 {
-                    y += 16;
-                    self.note("OBSERVED DISPLAYS & WORKSPACES", y, 25)?;
-                    y += 36;
-                    let observations = if self.snapshot.compatible {
-                        format!(
-                            "DISPLAYS\n{}\n\nWORKSPACES\n{}",
-                            self.snapshot.outputs, self.snapshot.workspaces
-                        )
-                    } else {
-                        format!("{}\n\nStart the matching manager, then refresh to see current displays and workspaces.",self.snapshot.message)
-                    };
-                    self.edit(&observations, 0, y, 250, true)?;
-                    self.note("Gap and width defaults are on Layout. Named workspaces and per-display rules are available in the advanced config. Use Windows Settings for resolution and refresh rate.",y+266,85)?;
-                    self.button("Open advanced config", OPEN_CONFIG, 0, y + 363, 205)?;
-                }
-            }
-            3 => self.build_applications()?,
-            _ => {
-                let health = if !self.load_error.is_empty() {
-                    self.load_error.clone()
-                } else if let Some(document) =
-                    self.document.as_ref().filter(|d| !d.warnings.is_empty())
-                {
-                    format!(
-                        "Valid configuration with {} warning(s):\n{}",
-                        document.warnings.len(),
-                        document.warnings.join("\n")
-                    )
-                } else {
-                    "Valid configuration. Root and included files passed Wiri’s decoder.".into()
-                };
-                let running = self
-                    .snapshot
-                    .identity
-                    .as_ref()
-                    .map(|id| {
-                        format!(
-                            "{}\n{}\n{}\nProcess {}",
-                            id.version,
-                            id.executable.display(),
-                            id.config_path.display(),
-                            id.pid
-                        )
-                    })
-                    .unwrap_or_else(|| self.snapshot.message.clone());
-                let backup = self
-                    .document
-                    .as_ref()
-                    .and_then(|d| d.last_backup_path())
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "No changes saved in this session.".into());
-                self.edit(&format!("CONFIGURATION\n{health}\n\nSETTINGS BUILD\n{}\n{}\n\nCONFIG FILE\n{}\n\nRUNNING MANAGER\n{running}\n\nSTARTUP REGISTRATION\n{}\n\nLAST PREIMAGE BACKUP\n{backup}",crate::version_string(),std::env::current_exe()?.display(),self.path.display(),if self.startup_error.is_empty(){if self.saved_startup{"Enabled for this config."}else{"Disabled."}}else{&self.startup_error}),0,0,350,true)?;
-                self.button("Open config file", OPEN_CONFIG, 0, 370, 165)?;
-                self.button("Config folder", OPEN_FOLDER, 177, 370, 150)?;
-                self.button("Log folder", OPEN_LOG, 0, 414, 165)?;
-                self.button("Official releases", RELEASES, 177, 414, 150)?;
-                self.note("Saved settings use small include files and preimage backups beside your config. Keep these files with your config. Existing comments and advanced settings are retained; automatic compaction is not enabled.",474,92)?;
-            }
+                    "No shortcuts are configured yet. Add them on Input & shortcuts."
+                },
+                y,
+                22,
+            )?;
+            y += 30;
+        } else {
+            y = self.guide_card(GUIDE_HOME, vec![Section { title: "", rows }], y)?;
+        }
+
+        y += 20;
+        self.heading("Customize", y)?;
+        y += 32;
+        self.button("Layout", GO_LAYOUT, 0, y, 132)?;
+        self.button("Shortcuts", GO_SHORTCUTS, 142, y, 132)?;
+        self.button("Application rules", GO_APPLICATIONS, 284, y, 164)?;
+        if !self.startup_error.is_empty() || self.document.is_none() {
+            self.status =
+                "Configuration or startup needs attention. Open Diagnostics for details.".into();
         }
         Ok(())
     }
     unsafe fn build_shortcuts(&mut self, mut y: i32) -> Result<()> {
-        self.note("COMMON SHORTCUTS", y, 24)?;
-        y += 35;
-        self.edit(&self.shortcut_reference(false), 0, y, 180, true)?;
-        y += 198;
-        self.note("Add a shortcut, or explicitly replace the action on an existing chord. Advanced actions stay in the config file.",y,52)?;
-        y += 62;
-        self.child(
-            w!("STATIC"),
-            "Shortcut chord",
-            WINDOW_STYLE(0),
-            0,
-            (0, y, 200, 24),
-        )?;
-        self.child(
-            w!("EDIT"),
-            &self.chord.clone(),
-            WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            CHORD,
-            (230, y, 208, 28),
-        )?;
-        y += 42;
-        self.child(w!("STATIC"), "Action", WINDOW_STYLE(0), 0, (0, y, 200, 24))?;
-        let combo = self.child(
-            w!("COMBOBOX"),
-            "",
-            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-            ACTION,
-            (230, y, 260, 300),
-        )?;
-        for item in fields::COMMON_ACTIONS {
-            SendMessageW(
-                combo,
-                CB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(wide(item).as_ptr() as isize),
-            );
+        self.guide_y = y;
+        // The note beside the heading only when it fits; narrow windows keep the heading.
+        let show_note = self.wide;
+        self.heading_beside("All shortcuts", y, if show_note { 436 } else { 8 })?;
+        if show_note {
+            let mod_line = self.mod_line();
+            let line = if mod_line.is_empty() {
+                "Mod+Shift+/ shows them anywhere".to_string()
+            } else {
+                format!("{mod_line}. Mod+Shift+/ shows them anywhere")
+            };
+            self.label(
+                &line,
+                (8, y + 4, 420, 20),
+                self.small_font,
+                false,
+                true,
+                true,
+            )?;
         }
-        SendMessageW(
-            combo,
-            CB_SETCURSEL,
-            WPARAM(
-                fields::COMMON_ACTIONS
-                    .iter()
-                    .position(|v| *v == self.action)
-                    .unwrap_or(0),
-            ),
-            LPARAM(0),
-        );
-        y += 43;
-        let hwnd = self.child(
+        y += 36;
+        let sections = self
+            .guide
+            .as_ref()
+            .map(|g| g.sections.clone())
+            .unwrap_or_default();
+        if sections.is_empty() {
+            self.note("No shortcuts are configured yet.", y, 22)?;
+            y += 30;
+        } else {
+            y = self.guide_card(GUIDE_FULL, sections, y)?;
+        }
+
+        y += 24;
+        self.heading("Add or change a shortcut", y)?;
+        y += 34;
+        self.card(y, 192)?;
+        self.label(
+            "Keys",
+            (18, y + 12, -262, 22),
+            self.font,
+            true,
+            false,
+            false,
+        )?;
+        self.label(
+            "For example Mod+Shift+H",
+            (18, y + 34, -262, 20),
+            self.small_font,
+            true,
+            false,
+            false,
+        )?;
+        let chord = self.chord.clone();
+        self.text_input(CHORD, &chord, INSET, y + 16, 220, false, true)?;
+        self.label(
+            "Action",
+            (18, y + 76, -262, 22),
+            self.font,
+            true,
+            false,
+            false,
+        )?;
+        self.label(
+            "What the keys do",
+            (18, y + 98, -262, 20),
+            self.small_font,
+            true,
+            false,
+            false,
+        )?;
+        let items: Vec<String> = fields::COMMON_ACTIONS
+            .iter()
+            .map(|a| action_label(a))
+            .collect();
+        let selected = fields::COMMON_ACTIONS
+            .iter()
+            .position(|v| *v == self.action)
+            .unwrap_or(0);
+        self.combo(ACTION, &items, selected, INSET, y + 80, 220, true)?;
+        // A real checkbox (keyboard, UIA and BM_GETCHECK stay native). Its own
+        // caption is clipped to the glyph because themed checkboxes ignore the
+        // dark palette's text color; the words beside it are a label that
+        // toggles it too.
+        let replace_text = "Replace the shortcut already on these keys";
+        let hwnd = self.child_ex(
             w!("BUTTON"),
-            "Replace existing shortcut",
+            replace_text,
             WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
             REPLACE,
-            (0, y, 300, 28),
+            (18, y + 146, 20, 24),
+            true,
+            false,
         )?;
         set_checked(hwnd, self.replace);
-        y += 41;
-        self.button("&Stage shortcut", STAGE, 0, y, 175)?;
+        let label = self.child_ex(
+            w!("STATIC"),
+            replace_text,
+            SS_NOTIFY_STYLE,
+            REPLACE_LABEL,
+            (42, y + 148, -214, 22),
+            true,
+            false,
+        )?;
+        SendMessageW(label, WM_SETFONT, WPARAM(self.font.0 as usize), LPARAM(0));
+        self.button_right("&Stage shortcut", STAGE, INSET, y + 142, 160, true)?;
+        y += 192 + 12;
+        let staged = self.shortcuts.len();
         self.note(
-            &format!(
-                "{} shortcut change(s) staged. Use Save changes to apply them.",
-                self.shortcuts.len()
-            ),
-            y + 46,
-            42,
+            &if staged == 0 {
+                "Staged shortcuts are applied together when you save.".to_string()
+            } else {
+                format!("{staged} shortcut change(s) staged. Save changes applies them.")
+            },
+            y,
+            22,
         )
     }
     unsafe fn build_applications(&mut self) -> Result<()> {
-        self.note("ROOT CONFIG RULES — order is preserved. Select a rule to edit its KDL. Included rules remain in their source files.",0,52)?;
-        let list = self.child(
-            w!("LISTBOX"),
-            "",
-            WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
-            RULE_LIST,
-            (0, 65, -8, 120),
-        )?;
         let rules = self.document.as_ref().unwrap().root_rules()?;
-        for rule in &rules {
-            SendMessageW(
-                list,
-                LB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(wide(&rule.summary).as_ptr() as isize),
-            );
-        }
-        if self.selected_rule.is_none() {
-            self.selected_rule = rules.first().map(|r| r.ordinal);
-        }
-        if let Some(i) = self
-            .selected_rule
-            .and_then(|i| rules.iter().position(|r| r.ordinal == i))
-        {
-            SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
-        }
-        let raw = self
-            .selected_rule
-            .and_then(|i| {
-                self.rule_edits
-                    .get(&i)
-                    .cloned()
-                    .or_else(|| rules.iter().find(|r| r.ordinal == i).map(|r| r.raw.clone()))
-            })
-            .unwrap_or_default();
-        self.edit(&raw, RULE_EDIT, 197, 170, false)?;
-        if rules.is_empty() {
-            let _ = EnableWindow(self.controls[&RULE_EDIT], false);
-        }
-        self.button("Open advanced config", OPEN_CONFIG, 0, 381, 205)?;
-        self.button("Edit selected rule", EDIT_COMMON, 217, 381, 180)?;
-        let _ = EnableWindow(self.controls[&EDIT_COMMON], self.selected_rule.is_some());
+        let mut y = 0;
+        self.heading_beside("Rules in your config", y, 186)?;
+        self.link_right("Open advanced config", OPEN_CONFIG, y - 4, 170)?;
+        y += 30;
         self.note(
-            if self.editing_rule.is_some() {
-                "EDIT SELECTED RULE — its match and advanced properties are retained"
-            } else {
-                "ADD AN APPLICATION RULE"
-            },
-            440,
-            38,
+            "Order is kept. Rules in included files stay in those files.",
+            y,
+            22,
         )?;
-        self.button("New rule", NEW_RULE, 0, 486, 100)?;
-        let mut y = 536;
-        for (id, label, value) in [
-            (APP_ID, "Executable name", self.app_id.clone()),
-            (WORKSPACE, "Existing workspace name", self.workspace.clone()),
+        y += 32;
+        if rules.is_empty() {
+            self.setting_row(
+                "No application rules yet",
+                "Rules decide where an app opens and how wide it starts. Add one below.",
+                y,
+                64,
+            )?;
+            y += 64;
+        } else {
+            // The list, the selected rule's KDL and its edit action share one card.
+            let card_h = 16 + 124 + 12 + 168 + 12 + 32 + 16;
+            self.card(y, card_h)?;
+            let list = self.child_ex(
+                w!("LISTBOX"),
+                "",
+                WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+                RULE_LIST,
+                (18, y + 16, -INSET, 124),
+                true,
+                false,
+            )?;
+            for rule in &rules {
+                SendMessageW(
+                    list,
+                    LB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(wide(&rule.summary).as_ptr() as isize),
+                );
+            }
+            if self.selected_rule.is_none() {
+                self.selected_rule = rules.first().map(|r| r.ordinal);
+            }
+            if let Some(i) = self
+                .selected_rule
+                .and_then(|i| rules.iter().position(|r| r.ordinal == i))
+            {
+                SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
+            }
+            let raw =
+                self.selected_rule
+                    .and_then(|i| {
+                        self.rule_edits.get(&i).cloned().or_else(|| {
+                            rules.iter().find(|r| r.ordinal == i).map(|r| r.raw.clone())
+                        })
+                    })
+                    .unwrap_or_default();
+            let editor_y = y + 16 + 124 + 12;
+            self.child_ex(
+                w!("STATIC"),
+                "",
+                SS_OWNERDRAW_STYLE | WS_CLIPSIBLINGS,
+                FRAME_BASE + RULE_EDIT,
+                (18, editor_y, -INSET, 168),
+                true,
+                false,
+            )?;
+            let editor = self.child_ex(
+                w!("EDIT"),
+                &crlf(&raw),
+                WS_TABSTOP
+                    | WS_VSCROLL
+                    | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
+                RULE_EDIT,
+                (28, editor_y + 8, -(INSET + 4), 152),
+                true,
+                false,
+            )?;
+            SendMessageW(
+                editor,
+                WM_SETFONT,
+                WPARAM(self.mono_font.0 as usize),
+                LPARAM(0),
+            );
+            let edit = self.button_right(
+                "Edit selected rule",
+                EDIT_COMMON,
+                INSET,
+                editor_y + 168 + 12,
+                168,
+                true,
+            )?;
+            let _ = EnableWindow(edit, self.selected_rule.is_some());
+            self.label(
+                "Edit the KDL directly, or load the rule into the form below.",
+                (18, editor_y + 168 + 18, -210, 20),
+                self.small_font,
+                true,
+                false,
+                false,
+            )?;
+            y += card_h;
+        }
+
+        y += 28;
+        self.form_y = y;
+        let editing = self.editing_rule.is_some();
+        self.heading_beside(
+            if editing {
+                "Edit the selected rule"
+            } else {
+                "Add a rule"
+            },
+            y,
+            106,
+        )?;
+        self.link_right("New rule", NEW_RULE, y - 4, 90)?;
+        y += 30;
+        self.note(
+            if editing {
+                "Its match and any advanced settings stay as they are."
+            } else {
+                "Match an app by its executable name, then choose how it opens."
+            },
+            y,
+            22,
+        )?;
+        y += 32;
+        let rows_h = 4 * 60 + 8;
+        self.card(y, rows_h)?;
+        let rows = [
+            (
+                APP_ID,
+                "Executable name",
+                "For example notepad.exe",
+                self.app_id.clone(),
+            ),
+            (
+                WORKSPACE,
+                "Workspace",
+                "A named workspace, or blank to inherit",
+                self.workspace.clone(),
+            ),
             (
                 RULE_WIDTH,
-                "Column width (optional)",
+                "Column width",
+                "Pixels, a percentage, app, or blank to inherit",
                 self.rule_width.clone(),
             ),
-        ] {
-            self.child(w!("STATIC"), label, WINDOW_STYLE(0), 0, (0, y, 228, 24))?;
-            self.child(
-                w!("EDIT"),
-                &value,
-                WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-                id,
-                (230, y, 208, 28),
+        ];
+        let mut row_y = y + 4;
+        for (id, label, hint, value) in rows {
+            self.label(
+                label,
+                (18, row_y + 10, -262, 22),
+                self.font,
+                true,
+                false,
+                false,
             )?;
-            y += 43;
+            self.label(
+                hint,
+                (18, row_y + 32, -262, 20),
+                self.small_font,
+                true,
+                false,
+                false,
+            )?;
+            self.text_input(id, &value, INSET, row_y + 14, 220, false, true)?;
+            row_y += 60;
         }
-        let _ = EnableWindow(self.controls[&APP_ID], self.editing_rule.is_none());
-        self.child(
-            w!("STATIC"),
+        let _ = EnableWindow(self.controls[&APP_ID], !editing);
+        self.label(
             "Opening mode",
-            WINDOW_STYLE(0),
-            0,
-            (0, y, 228, 24),
+            (18, row_y + 10, -262, 22),
+            self.font,
+            true,
+            false,
+            false,
         )?;
-        let combo = self.child(
-            w!("COMBOBOX"),
-            "",
-            WS_TABSTOP | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-            FLOATING,
-            (230, y, 208, 240),
+        self.label(
+            "Floating windows sit above the columns",
+            (18, row_y + 32, -262, 20),
+            self.small_font,
+            true,
+            false,
+            false,
         )?;
-        for choice in ["Use default", "Floating", "Tiled"] {
-            SendMessageW(
-                combo,
-                CB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(wide(choice).as_ptr() as isize),
-            );
-        }
-        SendMessageW(
-            combo,
-            CB_SETCURSEL,
-            WPARAM(match self.floating {
-                None => 0,
-                Some(true) => 1,
-                Some(false) => 2,
-            }),
-            LPARAM(0),
-        );
-        y += 43;
+        let modes: Vec<String> = ["Use default", "Floating", "Tiled"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let selected = match self.floating {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        self.combo(FLOATING, &modes, selected, INSET, row_y + 14, 220, true)?;
+        y += rows_h + 14;
         self.button(
-            if self.editing_rule.is_some() {
+            if editing {
                 "Stage rule changes"
             } else {
                 "Stage application rule"
@@ -1072,50 +1879,195 @@ impl App {
             ADD_RULE,
             0,
             y,
-            210,
+            200,
         )?;
-        self.button("Preview matches", PREVIEW_RULE, 222, y, 170)?;
-        let _ = EnableWindow(self.controls[&PREVIEW_RULE], self.editing_rule.is_none());
-        self.note(&format!("{} new rule(s) staged. Width: pixels, percentage, ‘app’ for the app’s own size, or blank to inherit. A workspace name must already exist; leave blank to inherit. Preview matches uses the latest manager snapshot.",self.new_rules.len()),y+48,92)
+        self.button("Preview matches", PREVIEW_RULE, 210, y, 160)?;
+        let _ = EnableWindow(self.controls[&PREVIEW_RULE], !editing);
+        let staged = self.new_rules.len();
+        self.note(
+            &if staged == 0 {
+                "Preview matches checks the windows Wiri saw last.".to_string()
+            } else {
+                format!("{staged} new rule(s) staged. Save changes applies them.")
+            },
+            y + 44,
+            22,
+        )
     }
-    fn shortcut_reference(&self, quick: bool) -> String {
-        let reference = self
+    unsafe fn build_displays(&mut self) -> Result<()> {
+        let mut y = self.grouped_fields(4, 0)?;
+        self.heading("What Wiri sees now", y)?;
+        y += 34;
+        let observed = if self.snapshot.compatible {
+            format!(
+                "{}\n\n{}",
+                describe_outputs(&self.snapshot.outputs),
+                describe_workspaces(&self.snapshot.workspaces)
+            )
+        } else {
+            format!(
+                "{}\nStart Wiri, then refresh to see your displays and workspaces.",
+                self.snapshot.message
+            )
+        };
+        let lines = observed.lines().count().max(2) as i32;
+        let height = lines * 20 + 28;
+        self.card(y, height)?;
+        self.child_ex(
+            w!("EDIT"),
+            &crlf(&observed),
+            WS_TABSTOP | WINDOW_STYLE((ES_MULTILINE | ES_READONLY) as u32),
+            0,
+            (18, y + 14, -26, height - 24),
+            true,
+            false,
+        )?;
+        y += height + 14;
+        self.note(
+            "Gap and width defaults are on Layout. Named workspaces and per-display settings live in the advanced config; Windows Settings controls resolution and refresh rate.",
+            y,
+            40,
+        )?;
+        self.button("Open advanced config", OPEN_CONFIG, 0, y + 50, 205)?;
+        Ok(())
+    }
+    unsafe fn build_diagnostics(&mut self) -> Result<()> {
+        let health = if !self.load_error.is_empty() {
+            self.load_error.clone()
+        } else if let Some(document) = self.document.as_ref().filter(|d| !d.warnings.is_empty()) {
+            format!(
+                "Valid configuration with {} warning(s):\n{}",
+                document.warnings.len(),
+                document.warnings.join("\n")
+            )
+        } else {
+            "Valid. The root and included files passed Wiri’s decoder.".into()
+        };
+        let running = self
+            .snapshot
+            .identity
+            .as_ref()
+            .map(|id| {
+                format!(
+                    "{}\n{}\n{}\nProcess {}",
+                    id.version,
+                    id.executable.display(),
+                    id.config_path.display(),
+                    id.pid
+                )
+            })
+            .unwrap_or_else(|| self.snapshot.message.clone());
+        let backup = self
             .document
             .as_ref()
-            .map(|d| fields::shortcut_reference(&d.config))
-            .unwrap_or_default();
-        if quick {
-            reference
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .take(5)
-                .collect::<Vec<_>>()
-                .join("\r\n")
+            .and_then(|d| d.last_backup_path())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "No changes saved in this session.".into());
+        let startup = if self.startup_error.is_empty() {
+            if self.saved_startup {
+                "On for this config.".to_string()
+            } else {
+                "Off.".to_string()
+            }
         } else {
-            reference
+            self.startup_error.clone()
+        };
+        let rows = [
+            ("Configuration", health),
+            (
+                "Settings build",
+                format!(
+                    "{}\n{}",
+                    crate::version_string(),
+                    std::env::current_exe()?.display()
+                ),
+            ),
+            ("Config file", self.path.display().to_string()),
+            ("Running manager", running),
+            ("Start with Windows", startup),
+            ("Last backup", backup),
+        ];
+        let heights: Vec<i32> = rows
+            .iter()
+            .map(|(_, value)| {
+                let lines: i32 = value
+                    .lines()
+                    .map(|l| 1 + l.chars().count() as i32 / 80)
+                    .sum::<i32>()
+                    .max(1);
+                lines * 20 + 4
+            })
+            .collect();
+        let total: i32 = heights.iter().map(|h| h + 20).sum::<i32>() + 8;
+        self.card(0, total)?;
+        let mut y = 12;
+        for ((label, value), height) in rows.iter().zip(&heights) {
+            self.label(
+                label,
+                (18, y + 2, 170, 20),
+                self.small_font,
+                true,
+                false,
+                false,
+            )?;
+            self.child_ex(
+                w!("EDIT"),
+                &crlf(value),
+                WS_TABSTOP | WINDOW_STYLE((ES_MULTILINE | ES_READONLY) as u32),
+                0,
+                (196, y, -24, *height),
+                true,
+                false,
+            )?;
+            y += height + 20;
         }
+        y = total + 18;
+        self.button("Open config file", OPEN_CONFIG, 0, y, 165)?;
+        self.button("Config folder", OPEN_FOLDER, 177, y, 150)?;
+        self.button("Log folder", OPEN_LOG, 0, y + 44, 165)?;
+        self.button("Releases on GitHub", RELEASES, 177, y + 44, 170)?;
+        self.note(
+            "Saved settings use small include files and backups beside your config, so keep them together. Comments and advanced settings are kept; nothing is compacted automatically.",
+            y + 98,
+            40,
+        )?;
+        Ok(())
     }
     unsafe fn capture(&mut self) {
         if self.rebuilding {
             return;
         }
         for (i, f) in fields::FIELDS.iter().enumerate() {
-            if let Some(hwnd) = self.controls.get(&(FIELD_BASE + i)) {
-                self.draft.insert(
-                    f.key.into(),
-                    match f.kind {
-                        FieldKind::Boolean => checked(*hwnd).to_string(),
-                        _ => text(*hwnd),
-                    },
-                );
+            let id = FIELD_BASE + i;
+            if let Some(hwnd) = self.controls.get(&id) {
+                let value = match f.kind {
+                    FieldKind::Boolean => {
+                        self.switches.get(&id).copied().unwrap_or(false).to_string()
+                    }
+                    FieldKind::Choice(choices) => {
+                        let selected = SendMessageW(*hwnd, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                        if selected >= 0 && (selected as usize) < choices.len() {
+                            choices[selected as usize].to_string()
+                        } else {
+                            text(*hwnd)
+                        }
+                    }
+                    FieldKind::Text => text(*hwnd),
+                };
+                self.draft.insert(f.key.into(), value);
             }
         }
-        if let Some(hwnd) = self.controls.get(&STARTUP) {
-            self.startup = checked(*hwnd);
+        if let Some(on) = self.switches.get(&STARTUP) {
+            self.startup = *on;
         }
         if let Some(hwnd) = self.controls.get(&CHORD) {
             self.chord = text(*hwnd);
-            self.action = text(self.controls[&ACTION]);
+            let selected =
+                SendMessageW(self.controls[&ACTION], CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+            self.action = fields::COMMON_ACTIONS
+                .get(selected.max(0) as usize)
+                .unwrap_or(&fields::COMMON_ACTIONS[0])
+                .to_string();
             self.replace = checked(self.controls[&REPLACE]);
         }
         if let Some(hwnd) = self.controls.get(&APP_ID) {
@@ -1237,7 +2189,7 @@ impl App {
         };
         self.rule_form_baseline = self.rule_form();
         self.build_page()?;
-        self.scroll = self.scale(440);
+        self.scroll = self.scale(self.form_y);
         self.layout()
     }
     fn validate_workspace(&self) -> Result<()> {
@@ -1271,13 +2223,25 @@ impl App {
                     .unwrap_or(false)
             })
             .unwrap_or(false);
-        ensure!(configured||observed||unchanged,"Use an existing named workspace. Numbers are not workspace indices here; configure a name in the advanced config first.");
+        ensure!(
+            configured || observed || unchanged,
+            "Use an existing named workspace. Numbers are not workspace indices here; configure a name in the advanced config first."
+        );
         Ok(())
     }
     unsafe fn update_status(&self) {
-        set_text(self.status_label, &self.status);
-        let _ = EnableWindow(self.save_button, self.document.is_some() && !self.busy);
-        let _ = EnableWindow(self.refresh_button, !self.busy);
+        let dirty = self.dirty();
+        let status = if self.status.is_empty() && dirty {
+            "Unsaved changes."
+        } else {
+            self.status.as_str()
+        };
+        set_text(self.status_label, status);
+        let _ = EnableWindow(
+            self.save_button,
+            self.document.is_some() && !self.busy && dirty,
+        );
+        let _ = EnableWindow(self.refresh_button, !self.busy && !self.offline);
         for (id, enabled) in [
             (
                 START,
@@ -1292,275 +2256,670 @@ impl App {
                 let _ = EnableWindow(*control, enabled);
                 // Enabling owner-drawn controls can paint synchronously while
                 // state is borrowed. Always queue a paint after dispatch too.
-                let _ = InvalidateRect(*control, None, true);
+                let _ = InvalidateRect(*control, None, false);
             }
         }
         set_text(
             self.hwnd,
-            if self.dirty() {
-                "Wiri Settings · unsaved changes"
+            if dirty {
+                "Wiri Settings (unsaved changes)"
             } else {
                 "Wiri Settings"
             },
         );
-        let _ = InvalidateRect(self.save_button, None, true);
+        for button in [self.save_button, self.revert_button, self.refresh_button] {
+            let _ = InvalidateRect(button, None, false);
+        }
     }
-    unsafe fn control_background(&self, hwnd: HWND) -> bool {
-        let mut name = [0u16; 32];
-        let n = GetClassNameW(hwnd, &mut name);
-        let name = String::from_utf16_lossy(&name[..n.max(0) as usize]);
-        (hwnd != self.nav
-            && matches!(
-                name.as_str(),
-                "Edit" | "EDIT" | "ComboBox" | "COMBOBOX" | "ListBox" | "LISTBOX" | "ComboLBox"
-            ))
-            || (self.page == 0 && self.children.iter().any(|c| c.hwnd == hwnd && c.y < 184))
+    /// The color (0xRRGGBB) behind a control: canvas, card surface or text field.
+    unsafe fn background_of(&self, hwnd: HWND) -> u32 {
+        let c = Colors::new(&self.theme);
+        if hwnd == self.nav {
+            return c.canvas;
+        }
+        let class = class_name(hwnd);
+        if class.eq_ignore_ascii_case("ComboLBox") {
+            return c.field;
+        }
+        let id = GetDlgCtrlID(hwnd).max(0) as usize;
+        if id != 0
+            && class.eq_ignore_ascii_case("Edit")
+            && self.controls.get(&id) == Some(&hwnd)
+            && self.controls.contains_key(&(FRAME_BASE + id))
+        {
+            return c.field;
+        }
+        match self.children.iter().find(|child| child.hwnd == hwnd) {
+            Some(child) if child.card => c.surface,
+            _ => c.canvas,
+        }
+    }
+    fn brush_for(&self, paint: &Paint, color: u32) -> isize {
+        let c = Colors::new(&self.theme);
+        let brush = if color == c.surface {
+            &paint.surface
+        } else if color == c.field {
+            &paint.field
+        } else {
+            &paint.canvas
+        };
+        brush.0 .0 as isize
     }
     unsafe fn draw_item(&self, item: &DRAWITEMSTRUCT) {
-        let dc = item.hDC;
-        let saved = SaveDC(dc);
-        SetBkMode(dc, TRANSPARENT);
-        let mut r = item.rcItem;
-        let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let disabled =
-            item.itemState.0 & ODS_DISABLED.0 != 0 || !IsWindowEnabled(item.hwndItem).as_bool();
-        let parent_surface = self.control_background(item.hwndItem);
-        let parent = if parent_surface {
-            self.theme.surface
-        } else {
-            self.theme.canvas
-        };
-        let (background, foreground, border, label, centered) = if item.CtlType == ODT_BUTTON {
-            let primary =
-                (item.CtlID as usize == SAVE && self.dirty()) || item.CtlID as usize == START;
-            let background = if disabled {
-                parent
-            } else if primary {
-                self.theme.accent
-            } else if selected {
-                self.theme.selection
+        let r = item.rcItem;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let c = Colors::new(&self.theme);
+        let id = item.CtlID as usize;
+        let bg = if item.CtlType == ODT_LISTBOX || item.CtlType == ODT_COMBOBOX {
+            if id == NAV {
+                c.canvas
+            } else if item.CtlType == ODT_COMBOBOX {
+                c.field
             } else {
-                self.theme.raised
-            };
-            (
-                background,
-                if disabled {
-                    self.theme.muted
-                } else if primary {
-                    self.theme.accent_text
-                } else {
-                    self.theme.text
-                },
-                if disabled {
-                    self.theme.raised
-                } else if primary {
-                    self.theme.accent
-                } else {
-                    self.theme.border
-                },
-                text(item.hwndItem),
-                true,
-            )
+                c.surface
+            }
+        } else {
+            self.background_of(item.hwndItem)
+        };
+        let Some(mut s) = Surface::new(w, h, bg) else {
+            return;
+        };
+        if item.CtlType == ODT_BUTTON {
+            self.paint_button(&mut s, item, &c, bg);
         } else if item.CtlType == ODT_STATIC {
-            (
-                self.theme.surface,
-                self.theme.text,
-                self.theme.raised,
-                String::new(),
-                false,
-            )
+            self.paint_static(&mut s, item, &c);
         } else {
-            let nav = item.CtlID as usize == NAV;
-            let background = if selected {
-                self.theme.selection
-            } else if nav {
-                self.theme.canvas
-            } else {
-                self.theme.surface
-            };
-            let label = if item.itemID == u32::MAX {
-                String::new()
-            } else {
-                let (len_message, text_message) = if item.CtlType == ODT_COMBOBOX {
-                    (CB_GETLBTEXTLEN, CB_GETLBTEXT)
-                } else {
-                    (LB_GETTEXTLEN, LB_GETTEXT)
-                };
-                let len = SendMessageW(
-                    item.hwndItem,
-                    len_message,
-                    WPARAM(item.itemID as usize),
-                    LPARAM(0),
-                )
-                .0;
-                if len < 0 {
-                    String::new()
-                } else {
-                    let mut b = vec![0u16; len as usize + 1];
-                    let n = SendMessageW(
-                        item.hwndItem,
-                        text_message,
-                        WPARAM(item.itemID as usize),
-                        LPARAM(b.as_mut_ptr() as isize),
-                    )
-                    .0;
-                    if n < 0 {
-                        String::new()
-                    } else {
-                        String::from_utf16_lossy(&b[..n as usize])
-                    }
-                }
-            };
-            (
-                background,
-                if disabled {
-                    self.theme.muted
-                } else if selected {
-                    self.theme.selection_text
-                } else {
-                    self.theme.text
-                },
-                background,
-                label,
-                false,
-            )
+            self.paint_list_item(&mut s, item, &c);
+        }
+        s.blit(item.hDC, r.left, r.top);
+    }
+    unsafe fn paint_button(&self, s: &mut Surface, item: &DRAWITEMSTRUCT, c: &Colors, bg: u32) {
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        let id = item.CtlID as usize;
+        let state = item.itemState.0;
+        let pressed = state & ODS_SELECTED.0 != 0;
+        let focused = state & ODS_FOCUS.0 != 0 && state & ODS_NOFOCUSRECT.0 == 0;
+        let disabled = state & ODS_DISABLED.0 != 0 || !IsWindowEnabled(item.hwndItem).as_bool();
+        let accel = if state & ODS_NOACCEL.0 != 0 {
+            DT_HIDEPREFIX
+        } else {
+            DRAW_TEXT_FORMAT(0)
         };
-        let parent_brush = Brush::new(parent);
-        FillRect(dc, &r, parent_brush.0);
-        if item.CtlType == ODT_BUTTON || item.CtlType == ODT_STATIC || item.CtlID as usize == NAV {
-            let brush = Brush::new(background);
-            let pen = CreatePen(PS_SOLID, 1, border);
-            let old_brush = SelectObject(dc, brush.0);
-            let old_pen = SelectObject(dc, pen);
-            let radius = self.scale(8);
-            let _ = RoundRect(dc, r.left, r.top, r.right - 1, r.bottom - 1, radius, radius);
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-            let _ = DeleteObject(pen);
-        } else {
-            let brush = Brush::new(background);
-            FillRect(dc, &r, brush.0);
-        }
-        if item.CtlID as usize == NAV && selected {
-            let brush = Brush::new(self.theme.accent);
-            let indicator = RECT {
-                left: r.left,
-                top: r.top + self.scale(10),
-                right: r.left + self.scale(3),
-                bottom: r.bottom - self.scale(10),
+        let lw = self.line_width();
+        if let Some(&on) = self.switches.get(&id) {
+            // A Windows-style toggle: the state word, then the track and knob.
+            let (tw, th) = (self.px(40.0).round(), self.px(20.0).round());
+            let x1 = w - self.px(2.0).round();
+            let x0 = x1 - tw;
+            let y0 = ((h - th) / 2.0).round();
+            let y1 = y0 + th;
+            if focused {
+                let g = self.px(3.0);
+                s.ring(
+                    x0 - g,
+                    y0 - g,
+                    x1 + g,
+                    y1 + g,
+                    th / 2.0 + g,
+                    c.text,
+                    2.0 * lw,
+                );
+            }
+            let knob = if on && !disabled {
+                s.round_rect(x0, y0, x1, y1, th / 2.0, c.accent, None);
+                c.accent_text
+            } else {
+                let edge = if disabled {
+                    blend(bg, c.muted, 0.55)
+                } else {
+                    c.strong
+                };
+                s.round_rect(x0, y0, x1, y1, th / 2.0, bg, Some((edge, lw)));
+                edge
             };
-            FillRect(dc, &indicator, brush.0);
+            let kr = self.px(if on { 6.0 } else { 5.0 });
+            let kx = if on { x1 - th / 2.0 } else { x0 + th / 2.0 };
+            let ky = (y0 + y1) / 2.0;
+            s.round_rect(kx - kr, ky - kr, kx + kr, ky + kr, kr, knob, None);
+            let words = RECT {
+                left: 0,
+                top: 0,
+                right: (x0 - self.px(12.0)) as i32,
+                bottom: s.height(),
+            };
+            s.text(
+                self.font,
+                if on { "On" } else { "Off" },
+                words,
+                if disabled { c.muted } else { c.text },
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            return;
         }
-        SelectObject(dc, self.font);
-        SetTextColor(dc, foreground);
-        r.left += self.scale(if centered { 8 } else { 12 });
-        r.right -= self.scale(8);
-        let mut label = label.encode_utf16().collect::<Vec<_>>();
-        let mut flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-        if centered {
-            flags |= DT_CENTER;
+        let label = text(item.hwndItem);
+        if self.links.contains(&id) {
+            if focused {
+                s.ring(0.0, 0.0, w, h, self.px(4.0), c.text, 2.0 * lw);
+            }
+            let color = if disabled {
+                c.muted
+            } else if pressed {
+                blend(c.link, bg, 0.3)
+            } else {
+                c.link
+            };
+            let area = RECT {
+                left: self.scale(4),
+                top: 0,
+                right: s.width() - self.scale(4),
+                bottom: s.height(),
+            };
+            s.text(
+                self.font,
+                &label,
+                area,
+                color,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | accel,
+            );
+            return;
+        }
+        let primary = !disabled && ((id == SAVE && self.dirty()) || id == START);
+        let radius = self.px(5.0);
+        let (fill, edge, fg) = if primary {
+            let fill = if pressed {
+                blend(c.accent, bg, 0.18)
+            } else {
+                c.accent
+            };
+            (fill, fill, c.accent_text)
         } else {
-            flags |= DT_NOPREFIX;
+            let base = c.button(bg);
+            if disabled {
+                (
+                    blend(base, bg, 0.5),
+                    blend(c.button_border(base), bg, 0.45),
+                    c.muted,
+                )
+            } else {
+                let fill = if pressed {
+                    blend(base, c.text, 0.05)
+                } else {
+                    base
+                };
+                (fill, c.button_border(base), c.text)
+            }
+        };
+        s.round_rect(0.0, 0.0, w, h, radius, fill, Some((edge, lw)));
+        if focused {
+            s.ring(0.0, 0.0, w, h, radius, c.text, 2.0 * lw);
         }
-        if item.itemState.0 & ODS_NOACCEL.0 != 0 {
-            flags |= DT_HIDEPREFIX;
+        let area = RECT {
+            left: self.scale(8),
+            top: 0,
+            right: s.width() - self.scale(8),
+            bottom: s.height(),
+        };
+        s.text(
+            self.font,
+            &label,
+            area,
+            fg,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | accel,
+        );
+    }
+    /// A text box or closed choice: a soft outline, and an underline that turns
+    /// into a thicker accent line while the control has focus.
+    unsafe fn paint_field_box(&self, s: &mut Surface, c: &Colors, focused: bool, enabled: bool) {
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        let lw = self.line_width();
+        let r = self.px(4.0);
+        s.round_rect(0.0, 0.0, w, h, r, c.field, Some((c.frame, lw)));
+        if c.hc {
+            if focused {
+                s.ring(0.0, 0.0, w, h, r, c.accent, 2.0 * lw);
+            }
+            return;
         }
-        // An owner-drawn surface has no caption. Do not pass the dangling
-        // pointer of an empty Rust slice to the native text renderer.
-        if !label.is_empty() {
-            DrawTextW(dc, &mut label, &mut r, flags);
+        if enabled {
+            let (color, thick) = if focused {
+                (c.accent, 2.0 * lw)
+            } else {
+                (c.strong, lw)
+            };
+            let inset = r.round() as i32;
+            s.rect(
+                inset,
+                s.height() - thick as i32,
+                s.width() - inset,
+                s.height(),
+                color,
+            );
         }
-        if item.itemState.0 & ODS_FOCUS.0 != 0 && item.itemState.0 & ODS_NOFOCUSRECT.0 == 0 {
-            let mut focus = item.rcItem;
-            let _ = InflateRect(&mut focus, -self.scale(4), -self.scale(4));
-            let _ = DrawFocusRect(dc, &focus);
+    }
+    unsafe fn paint_static(&self, s: &mut Surface, item: &DRAWITEMSTRUCT, c: &Colors) {
+        let id = item.CtlID as usize;
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        let lw = self.line_width();
+        let card_radius = self.px(8.0);
+        if (FRAME_BASE..SWATCH_BASE).contains(&id) {
+            let edit = self.controls.get(&(id - FRAME_BASE)).copied();
+            let focused = edit.is_some_and(|e| GetFocus() == e);
+            let enabled = edit.map_or(true, |e| IsWindowEnabled(e).as_bool());
+            self.paint_field_box(s, c, focused, enabled);
+            return;
         }
-        let _ = RestoreDC(dc, saved);
+        if (SWATCH_BASE..CARD_BASE).contains(&id) {
+            let value = self
+                .controls
+                .get(&(id - SWATCH_BASE))
+                .map(|e| text(*e))
+                .unwrap_or_default();
+            let r = self.px(3.0);
+            match parse_hex(&value) {
+                Some(color) => s.round_rect(
+                    0.0,
+                    0.0,
+                    w,
+                    h,
+                    r,
+                    color,
+                    Some((blend(color, c.text, 0.35), lw)),
+                ),
+                None => s.ring(0.0, 0.0, w, h, r, c.frame, lw),
+            }
+            return;
+        }
+        s.round_rect(0.0, 0.0, w, h, card_radius, c.surface, Some((c.line, lw)));
+        if id == HOME_SURFACE {
+            let (headline, detail, dot) = self.runtime_line();
+            let d = self.px(10.0);
+            let (cx, cy) = (self.px(25.0), self.px(31.0));
+            s.round_rect(
+                cx - d / 2.0,
+                cy - d / 2.0,
+                cx + d / 2.0,
+                cy + d / 2.0,
+                d / 2.0,
+                dot,
+                None,
+            );
+            let right = s.width() - self.scale(INSET + 128 + 16);
+            let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+            s.text(
+                self.title_font,
+                &headline,
+                RECT {
+                    left: self.scale(40),
+                    top: self.scale(15),
+                    right,
+                    bottom: self.scale(47),
+                },
+                c.text,
+                flags,
+            );
+            s.text(
+                self.small_font,
+                &detail,
+                RECT {
+                    left: self.scale(40),
+                    top: self.scale(47),
+                    right,
+                    bottom: self.scale(67),
+                },
+                c.muted,
+                flags,
+            );
+            let y = self.scale(82);
+            s.rect(lw as i32, y, s.width() - lw as i32, y + lw as i32, c.line);
+        } else if id == GUIDE_HOME || id == GUIDE_FULL {
+            let p = Palette::on(&self.theme, c.surface);
+            let inner = RECT {
+                left: self.scale(18),
+                top: self.scale(16),
+                right: s.width() - self.scale(18),
+                bottom: s.height() - self.scale(16),
+            };
+            if inner.right > inner.left && inner.bottom > inner.top {
+                guide_paint::paint_block(
+                    s.dc(),
+                    inner,
+                    &self.guide_sections,
+                    &p,
+                    self.dpi as f64 / 96.0,
+                    self.guide_cols,
+                );
+            }
+        }
+    }
+    unsafe fn item_text(item: &DRAWITEMSTRUCT) -> String {
+        let (len_message, text_message) = if item.CtlType == ODT_COMBOBOX {
+            (CB_GETLBTEXTLEN, CB_GETLBTEXT)
+        } else {
+            (LB_GETTEXTLEN, LB_GETTEXT)
+        };
+        let len = SendMessageW(
+            item.hwndItem,
+            len_message,
+            WPARAM(item.itemID as usize),
+            LPARAM(0),
+        )
+        .0;
+        if len < 0 {
+            return String::new();
+        }
+        let mut b = vec![0u16; len as usize + 1];
+        let n = SendMessageW(
+            item.hwndItem,
+            text_message,
+            WPARAM(item.itemID as usize),
+            LPARAM(b.as_mut_ptr() as isize),
+        )
+        .0;
+        if n < 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&b[..(n as usize).min(len as usize)])
+        }
+    }
+    unsafe fn paint_list_item(&self, s: &mut Surface, item: &DRAWITEMSTRUCT, c: &Colors) {
+        if item.itemID == u32::MAX {
+            return;
+        }
+        let id = item.CtlID as usize;
+        let state = item.itemState.0;
+        let selected = state & ODS_SELECTED.0 != 0;
+        let focused = state & ODS_FOCUS.0 != 0 && state & ODS_NOFOCUSRECT.0 == 0;
+        let disabled = state & ODS_DISABLED.0 != 0;
+        let label = Self::item_text(item);
+        let (w, h) = (s.width() as f64, s.height() as f64);
+        let lw = self.line_width();
+        let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+        if id == NAV {
+            let pad = self.px(2.0);
+            let radius = self.px(5.0);
+            if selected {
+                s.round_rect(0.0, pad, w, h - pad, radius, c.nav, None);
+                if !c.hc {
+                    let (bh, bw) = (self.px(16.0), self.px(3.0));
+                    let cy = h / 2.0;
+                    s.round_rect(
+                        0.0,
+                        cy - bh / 2.0,
+                        bw,
+                        cy + bh / 2.0,
+                        bw / 2.0,
+                        c.accent,
+                        None,
+                    );
+                }
+            }
+            if focused {
+                s.ring(0.0, pad, w, h - pad, radius, c.text, 2.0 * lw);
+            }
+            let fg = if selected && c.hc {
+                c.selection_text
+            } else {
+                c.text
+            };
+            let mut x = self.scale(14);
+            if self.has_icons {
+                if let Some(glyph) = NAV_ICONS.get(item.itemID as usize) {
+                    s.text(
+                        self.icon_font,
+                        glyph,
+                        RECT {
+                            left: x,
+                            top: 0,
+                            right: x + self.scale(18),
+                            bottom: s.height(),
+                        },
+                        fg,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
+                x += self.scale(30);
+            }
+            s.text(
+                self.font,
+                &label,
+                RECT {
+                    left: x,
+                    top: 0,
+                    right: s.width() - self.scale(8),
+                    bottom: s.height(),
+                },
+                fg,
+                flags,
+            );
+            return;
+        }
+        let inset = self.px(4.0);
+        let radius = self.px(4.0);
+        if selected {
+            s.round_rect(
+                inset,
+                self.px(2.0),
+                w - inset,
+                h - self.px(2.0),
+                radius,
+                c.selection,
+                None,
+            );
+        }
+        if focused && item.CtlType == ODT_LISTBOX {
+            s.ring(
+                inset,
+                self.px(2.0),
+                w - inset,
+                h - self.px(2.0),
+                radius,
+                c.text,
+                lw,
+            );
+        }
+        let fg = if disabled {
+            c.muted
+        } else if selected {
+            c.selection_text
+        } else {
+            c.text
+        };
+        s.text(
+            self.font,
+            &label,
+            RECT {
+                left: self.scale(12),
+                top: 0,
+                right: s.width() - self.scale(10),
+                bottom: s.height(),
+            },
+            fg,
+            flags,
+        );
+    }
+    /// The closed face of a choice, painted like a text box with a chevron.
+    unsafe fn paint_combo(&self, hwnd: HWND, dc: HDC) {
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() || rc.right <= 0 || rc.bottom <= 0 {
+            return;
+        }
+        let c = Colors::new(&self.theme);
+        let bg = self.background_of(hwnd);
+        let Some(mut s) = Surface::new(rc.right, rc.bottom, bg) else {
+            return;
+        };
+        let enabled = IsWindowEnabled(hwnd).as_bool();
+        let open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, WPARAM(0), LPARAM(0)).0 != 0;
+        self.paint_field_box(&mut s, &c, GetFocus() == hwnd || open, enabled);
+        let fg = if enabled { c.text } else { c.muted };
+        s.text(
+            self.font,
+            &text(hwnd),
+            RECT {
+                left: self.scale(11),
+                top: 0,
+                right: rc.right - self.scale(34),
+                bottom: rc.bottom,
+            },
+            fg,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        let arrow = RECT {
+            left: rc.right - self.scale(34),
+            top: 0,
+            right: rc.right - self.scale(8),
+            bottom: rc.bottom,
+        };
+        let (font, glyph) = if self.has_icons {
+            (self.glyph_font, CHEVRON_DOWN)
+        } else {
+            (self.font, "\u{25BE}")
+        };
+        s.text(
+            font,
+            glyph,
+            arrow,
+            if enabled {
+                c.muted
+            } else {
+                blend(c.muted, bg, 0.4)
+            },
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        s.blit(dc, 0, 0);
+    }
+    /// The divider above the footer, drawn on the window's own background.
+    unsafe fn paint_footer_line(&self, dc: HDC) {
+        let mut r = RECT::default();
+        if GetClientRect(self.hwnd, &mut r).is_err() {
+            return;
+        }
+        let c = Colors::new(&self.theme);
+        let color = if c.hc {
+            c.strong
+        } else {
+            blend(c.canvas, c.text, if c.dark { 0.13 } else { 0.12 })
+        };
+        let y = r.bottom - self.scale(FOOTER_H);
+        let line = RECT {
+            left: self.scale(CONTENT_X),
+            top: y,
+            right: r.right - self.scale(RIGHT),
+            bottom: y + self.line_width() as i32,
+        };
+        let brush = Brush::new(cref(color));
+        FillRect(dc, &line, brush.0);
+    }
+    /// A resize that changes what the page shows (the guide's columns, or whether
+    /// notes fit beside headings) needs the page built again.
+    fn guide_needs_rebuild(&self) -> bool {
+        if self.wide != self.is_wide() && matches!(self.page, 0 | 2) {
+            return true;
+        }
+        if self.guide_sections.is_empty() {
+            return false;
+        }
+        let home = self.controls.contains_key(&GUIDE_HOME);
+        self.guide_columns(&self.guide_sections, home) != self.guide_cols
     }
     unsafe fn layout(&mut self) -> Result<()> {
         let mut r = RECT::default();
         GetClientRect(self.hwnd, &mut r)?;
         let (w, h) = (r.right, r.bottom);
-        let x = self.scale(204);
-        let right = self.scale(22);
+        let x = self.scale(CONTENT_X);
+        let right = self.scale(RIGHT);
+        let content_w = (w - x - right).max(1);
         MoveWindow(
             self.brand,
-            self.scale(20),
-            self.scale(23),
-            self.scale(150),
-            self.scale(38),
+            self.scale(24),
+            self.scale(22),
+            self.scale(170),
+            self.scale(30),
             false,
         )?;
         MoveWindow(
             self.byline,
-            self.scale(21),
-            self.scale(64),
-            self.scale(150),
-            self.scale(22),
+            self.scale(24),
+            self.scale(52),
+            self.scale(170),
+            self.scale(20),
             false,
         )?;
         MoveWindow(
             self.nav,
-            self.scale(16),
-            self.scale(109),
-            self.scale(170),
-            (h - self.scale(140)).max(self.scale(100)),
+            self.scale(12),
+            self.scale(92),
+            self.scale(196),
+            (h - self.scale(108)).max(self.scale(100)),
             false,
         )?;
+        let refresh_w = self.scale(104);
+        let header_w = if matches!(self.page, 0 | 4 | 5) {
+            content_w - refresh_w - self.scale(12)
+        } else {
+            content_w
+        };
         MoveWindow(
             self.title,
             x,
-            self.scale(24),
-            (w - x - right).max(1),
-            self.scale(38),
+            self.scale(22),
+            header_w.max(1),
+            self.scale(42),
             false,
         )?;
         MoveWindow(
             self.subtitle,
             x,
-            self.scale(69),
-            (w - x - right).max(1),
-            self.scale(39),
+            self.scale(66),
+            header_w.max(1),
+            self.scale(22),
             false,
         )?;
         MoveWindow(
+            self.refresh_button,
+            w - right - refresh_w,
+            self.scale(30),
+            refresh_w,
+            self.scale(32),
+            false,
+        )?;
+        let panel_top = self.scale(PANEL_Y);
+        let footer_top = h - self.scale(FOOTER_H);
+        MoveWindow(
             self.panel,
             x,
-            self.scale(120),
-            (w - x - right).max(1),
-            (h - self.scale(218)).max(self.scale(90)),
+            panel_top,
+            self.panel_width_px(),
+            (footer_top - panel_top - self.scale(8)).max(self.scale(90)),
+            false,
+        )?;
+        let (save_w, revert_w) = (self.scale(136), self.scale(100));
+        let button_y = footer_top + self.scale(16);
+        MoveWindow(
+            self.save_button,
+            w - right - save_w,
+            button_y,
+            save_w,
+            self.scale(32),
+            false,
+        )?;
+        MoveWindow(
+            self.revert_button,
+            w - right - save_w - self.scale(8) - revert_w,
+            button_y,
+            revert_w,
+            self.scale(32),
             false,
         )?;
         MoveWindow(
             self.status_label,
             x,
-            h - self.scale(87),
-            (w - x - right).max(1),
-            self.scale(38),
-            false,
-        )?;
-        MoveWindow(
-            self.refresh_button,
-            x,
-            h - self.scale(40),
-            self.scale(136),
-            self.scale(29),
-            false,
-        )?;
-        MoveWindow(
-            self.revert_button,
-            w - self.scale(257),
-            h - self.scale(40),
-            self.scale(94),
-            self.scale(29),
-            false,
-        )?;
-        MoveWindow(
-            self.save_button,
-            w - self.scale(151),
-            h - self.scale(40),
-            self.scale(129),
-            self.scale(29),
+            button_y + self.scale(6),
+            (content_w - save_w - revert_w - self.scale(24)).max(1),
+            self.scale(20),
             false,
         )?;
         let mut panel = RECT::default();
@@ -1582,40 +2941,38 @@ impl App {
             },
             false,
         );
+        // Showing or hiding the scroll bar changes the client width.
+        GetClientRect(self.panel, &mut panel)?;
         for c in &self.children {
             let width = if c.width < 0 {
                 (panel.right - self.scale(c.x + c.width.abs())).max(1)
+            } else if c.right {
+                self.scale(c.width)
+                    .min((panel.right - self.scale(c.x)).max(1))
             } else {
                 self.scale(c.width)
                     .min((panel.right - self.scale(c.x + 8)).max(1))
             };
+            let left = if c.right {
+                (panel.right - self.scale(c.x) - width).max(0)
+            } else {
+                self.scale(c.x)
+            };
             MoveWindow(
                 c.hwnd,
-                self.scale(c.x),
+                left,
                 self.scale(c.y) - self.scroll,
                 width,
                 self.scale(if c.combo { 260 } else { c.height }),
                 false,
             )?;
         }
-        for hwnd in [
+        let _ = RedrawWindow(
             self.hwnd,
-            self.panel,
-            self.brand,
-            self.byline,
-            self.nav,
-            self.title,
-            self.subtitle,
-            self.status_label,
-            self.save_button,
-            self.revert_button,
-            self.refresh_button,
-        ]
-        .into_iter()
-        .chain(self.children.iter().map(|c| c.hwnd))
-        {
-            let _ = InvalidateRect(hwnd, None, true);
-        }
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
         self.update_status();
         Ok(())
     }
@@ -1626,7 +2983,7 @@ impl App {
         if let Some(worker) = &self.worker {
             if worker.tx.send(work).is_ok() {
                 self.busy = true;
-                self.status = "Contacting Wiri… Your drafts are retained.".into();
+                self.status = "Contacting Wiri… Your drafts are kept.".into();
                 self.update_status();
             }
         }
@@ -1634,18 +2991,22 @@ impl App {
     unsafe fn reveal_focus(&mut self) -> Result<()> {
         self.reveal_control(GetFocus())
     }
+    /// Scroll so a focused control is visible; lays out again only on a change.
     unsafe fn reveal_control(&mut self, focus: HWND) -> Result<()> {
         if let Some(c) = self.children.iter().find(|c| c.hwnd == focus) {
             let mut r = RECT::default();
             GetClientRect(self.panel, &mut r)?;
-            let top = self.scale(c.y);
-            let bottom = top + self.scale(c.height);
+            let top = self.scale(c.y - 8);
+            let bottom = self.scale(c.y + c.height + 8);
+            let before = self.scroll;
             if top < self.scroll {
-                self.scroll = top;
+                self.scroll = top.max(0);
             } else if bottom > self.scroll + r.bottom {
                 self.scroll = bottom - r.bottom;
             }
-            self.layout()?;
+            if self.scroll != before {
+                self.layout()?;
+            }
         }
         Ok(())
     }
@@ -1653,7 +3014,7 @@ impl App {
         self.capture();
         ensure!(
             !self.unstaged_forms(),
-            "Stage the unfinished shortcut or application rule before saving, or choose Revert to discard drafts. Your other edits are retained."
+            "Stage the unfinished shortcut or application rule before saving, or choose Revert to discard drafts. Your other edits are kept."
         );
         let mut fragment = fields::changed_fragment(&self.baseline, &self.draft)?;
         if !self.shortcuts.is_empty() {
@@ -1703,13 +3064,16 @@ impl App {
             }
             self.saved_startup = self.startup;
         }
-        self.status = "Saved on disk. Wiri will use these settings the next time it starts.".into();
+        self.status = "Saved. Wiri will use these settings the next time it starts.".into();
         if self.snapshot.compatible && !self.busy {
             if let Some(id) = &self.snapshot.identity {
                 self.queue(Work::Reload(id.pid));
             }
         }
-        self.build_page()
+        let scroll = self.scroll;
+        self.build_page()?;
+        self.scroll = scroll;
+        self.layout()
     }
     unsafe fn revert(&mut self) -> Result<()> {
         let d = SettingsDocument::load(&self.path)?;
@@ -1774,12 +3138,24 @@ impl App {
                 self.selected_rule = Some(rule.ordinal);
                 set_text(
                     self.controls[&RULE_EDIT],
-                    self.rule_edits.get(&rule.ordinal).unwrap_or(&rule.raw),
+                    &crlf(self.rule_edits.get(&rule.ordinal).unwrap_or(&rule.raw)),
                 );
                 if self.editing_rule.is_some() {
                     self.begin_common_edit()?;
                 }
             }
+        } else if n == BN_CLICKED as u16 && self.switches.contains_key(&id) {
+            let on = !self.switches[&id];
+            self.switches.insert(id, on);
+            if let Some(hwnd) = self.controls.get(&id).copied() {
+                let name = text(hwnd)
+                    .rsplit_once(": ")
+                    .map(|(name, _)| name.to_string())
+                    .unwrap_or_default();
+                set_text(hwnd, &switch_text(&name, on));
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            self.capture();
         } else if n == BN_CLICKED as u16 {
             match id {
                 GO_LAYOUT | GO_SHORTCUTS | GO_APPLICATIONS | ALL_SHORTCUTS => {
@@ -1792,11 +3168,17 @@ impl App {
                     SendMessageW(self.nav, LB_SETCURSEL, WPARAM(self.page), LPARAM(0));
                     self.build_page()?;
                     if id == ALL_SHORTCUTS {
-                        // The reference follows the input controls; reveal it
+                        // The guide follows the input settings; reveal it
                         // without changing any draft values.
-                        self.scroll = self.scale(300);
+                        self.scroll = self.scale(self.guide_y);
                         self.layout()?;
                     }
+                }
+                REPLACE_LABEL => {
+                    if let Some(hwnd) = self.controls.get(&REPLACE).copied() {
+                        set_checked(hwnd, !checked(hwnd));
+                    }
+                    self.capture();
                 }
                 SAVE => self.save()?,
                 REVERT => self.revert()?,
@@ -1847,7 +3229,10 @@ impl App {
                                 == Some(identity)
                         })
                         .cloned();
-                    ensure!(self.replace||previous.is_none(),"This shortcut already has a staged change. Select Replace existing shortcut.");
+                    ensure!(
+                        self.replace || previous.is_none(),
+                        "These keys already have a staged change. Tick Replace to change it again."
+                    );
                     if let Some(key) = previous {
                         self.shortcuts.remove(&key);
                     }
@@ -1860,7 +3245,10 @@ impl App {
                     self.replace = false;
                     self.status =
                         "Shortcut staged. Save changes applies it with your other edits.".into();
+                    let scroll = self.scroll;
                     self.build_page()?;
+                    self.scroll = scroll;
+                    self.layout()?;
                 }
                 ADD_RULE => {
                     self.capture();
@@ -1889,7 +3277,10 @@ impl App {
                     self.status =
                         "Application rule staged. Save changes applies it with your other edits."
                             .into();
+                    let scroll = self.scroll;
                     self.build_page()?;
+                    self.scroll = scroll;
+                    self.layout()?;
                 }
                 EDIT_COMMON => self.begin_common_edit()?,
                 NEW_RULE => {
@@ -1900,7 +3291,7 @@ impl App {
                     );
                     self.reset_rule_form();
                     self.build_page()?;
-                    self.scroll = self.scale(440);
+                    self.scroll = self.scale(self.form_y);
                     self.layout()?;
                 }
                 PREVIEW_RULE => {
@@ -1917,8 +3308,15 @@ impl App {
                 }
                 _ => self.capture(),
             }
+        } else if n == EN_SETFOCUS as u16 || n == EN_KILLFOCUS as u16 {
+            if let Some(frame) = self.controls.get(&(FRAME_BASE + id)) {
+                let _ = InvalidateRect(*frame, None, false);
+            }
         } else if n == EN_CHANGE as u16 || n == CBN_SELCHANGE as u16 {
             self.capture();
+            if let Some(swatch) = self.controls.get(&(SWATCH_BASE + id)) {
+                let _ = InvalidateRect(*swatch, None, false);
+            }
         }
         self.update_status();
         Ok(())
@@ -1970,9 +3368,8 @@ fn observed_matches(value: &serde_json::Value, app: &str) -> String {
     }
 }
 
-// A standard combo retains its native dropdown, keyboard handling and UIA
-// identity. Paint the arrow too: its legacy theme otherwise stays white even
-// when the owner-drawn choices and field follow the dark palette.
+// A standard combo keeps its native dropdown, keyboard handling and UIA
+// identity; only its closed face is painted here, like a text box.
 unsafe extern "system" fn combo_proc(
     hwnd: HWND,
     msg: u32,
@@ -1981,65 +3378,38 @@ unsafe extern "system" fn combo_proc(
     id: usize,
     root: usize,
 ) -> LRESULT {
-    if msg == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(combo_proc), id);
-        return DefSubclassProc(hwnd, msg, wp, lp);
-    }
-    let result = DefSubclassProc(hwnd, msg, wp, lp);
-    if !matches!(msg, WM_PAINT | WM_PRINTCLIENT | WM_PRINT) {
-        return result;
-    }
-    let ptr = GetWindowLongPtrW(HWND(root as _), GWLP_USERDATA) as *const RefCell<App>;
-    if ptr.is_null() {
-        return result;
-    }
-    let Ok(app) = (*ptr).try_borrow() else {
-        return result;
-    };
-    let dc = if msg == WM_PAINT {
-        GetDC(hwnd)
-    } else {
-        HDC(wp.0 as _)
-    };
-    if dc.is_invalid() {
-        return result;
-    }
-    let saved = SaveDC(dc);
-    let mut info = COMBOBOXINFO {
-        cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
-        ..Default::default()
-    };
-    if GetComboBoxInfo(hwnd, &mut info).is_ok() {
-        let brush = Brush::new(app.theme.raised);
-        FillRect(dc, &info.rcButton, brush.0);
-        let x = (info.rcButton.left + info.rcButton.right) / 2;
-        let y = (info.rcButton.top + info.rcButton.bottom) / 2;
-        let pen = CreatePen(
-            PS_SOLID,
-            app.scale(1).max(1),
-            if IsWindowEnabled(hwnd).as_bool() {
-                app.theme.text
-            } else {
-                app.theme.muted
-            },
-        );
-        let old = SelectObject(dc, pen);
-        let _ = MoveToEx(dc, x - app.scale(4), y - app.scale(2), None);
-        let _ = LineTo(dc, x, y + app.scale(2));
-        let _ = LineTo(dc, x + app.scale(4), y - app.scale(2));
-        SelectObject(dc, old);
-        let _ = DeleteObject(pen);
-        let mut rect = RECT::default();
-        if GetClientRect(hwnd, &mut rect).is_ok() {
-            let border = Brush::new(app.theme.border);
-            FrameRect(dc, &rect, border.0);
+    match msg {
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(combo_proc), id);
+            DefSubclassProc(hwnd, msg, wp, lp)
         }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT | WM_PRINTCLIENT => {
+            let ptr = GetWindowLongPtrW(HWND(root as _), GWLP_USERDATA) as *const RefCell<App>;
+            if !ptr.is_null() {
+                if let Ok(app) = (*ptr).try_borrow() {
+                    if msg == WM_PAINT {
+                        let mut ps = PAINTSTRUCT::default();
+                        let dc = BeginPaint(hwnd, &mut ps);
+                        if !dc.is_invalid() {
+                            app.paint_combo(hwnd, dc);
+                        }
+                        let _ = EndPaint(hwnd, &ps);
+                    } else {
+                        app.paint_combo(hwnd, HDC(wp.0 as _));
+                    }
+                    return LRESULT(0);
+                }
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL | WM_SETTEXT => {
+            let result = DefSubclassProc(hwnd, msg, wp, lp);
+            let _ = InvalidateRect(hwnd, None, false);
+            result
+        }
+        _ => DefSubclassProc(hwnd, msg, wp, lp),
     }
-    let _ = RestoreDC(dc, saved);
-    if msg == WM_PAINT {
-        ReleaseDC(hwnd, dc);
-    }
-    result
 }
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if matches!(
@@ -2131,10 +3501,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     };
     let result: Result<()> = match msg {
         WM_ERASEBKGND => {
+            let dc = HDC(wp.0 as _);
+            // The panel forwards its own erase here; fill whichever window owns the DC.
+            let target = WindowFromDC(dc);
+            let owner = if target.0.is_null() { hwnd } else { target };
             let mut rect = RECT::default();
-            GetClientRect(hwnd, &mut rect).ok();
+            let _ = GetClientRect(owner, &mut rect);
             if let Some(paint) = &app.paint {
-                FillRect(HDC(wp.0 as _), &rect, paint.canvas.0);
+                FillRect(dc, &rect, paint.canvas.0);
+            }
+            if owner == hwnd {
+                app.paint_footer_line(dc);
             }
             return LRESULT(1);
         }
@@ -2145,32 +3522,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let dc = HDC(wp.0 as _);
             let child = HWND(lp.0 as _);
-            let surface = app.control_background(child);
+            let c = Colors::new(&app.theme);
+            let background = app.background_of(child);
             SetBkMode(dc, OPAQUE);
-            SetBkColor(
-                dc,
-                if surface {
-                    app.theme.surface
-                } else {
-                    app.theme.canvas
-                },
-            );
+            SetBkColor(dc, cref(background));
             let small = SendMessageW(child, WM_GETFONT, WPARAM(0), LPARAM(0)).0
                 == app.small_font.0 as isize;
-            SetTextColor(
-                dc,
-                if small || !IsWindowEnabled(child).as_bool() {
-                    app.theme.muted
-                } else {
-                    app.theme.text
-                },
-            );
+            let quiet = small || child == app.subtitle || !IsWindowEnabled(child).as_bool();
+            SetTextColor(dc, cref(if quiet { c.muted } else { c.text }));
             if let Some(paint) = &app.paint {
-                return LRESULT(if surface {
-                    paint.surface.0 .0
-                } else {
-                    paint.canvas.0 .0
-                } as isize);
+                return LRESULT(app.brush_for(paint, background));
             }
             return LRESULT(0);
         }
@@ -2189,7 +3550,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
         }),
         WM_COMMAND => app.command(wp.0 & 0xffff, ((wp.0 >> 16) & 0xffff) as u16),
-        WM_SIZE => app.layout(),
+        WM_SIZE => {
+            let result = app.layout();
+            if app.guide_needs_rebuild() {
+                let _ = PostMessageW(hwnd, REBUILD, WPARAM(0), LPARAM(0));
+            }
+            result
+        }
+        REBUILD => {
+            app.capture();
+            let scroll = app.scroll;
+            app.build_page().and_then(|()| {
+                app.scroll = scroll;
+                app.layout()
+            })
+        }
         WM_VSCROLL => {
             let mut info = SCROLLINFO {
                 cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
@@ -2231,15 +3606,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 app.busy = false;
             }
             app.capture();
-            app.build_page()
+            let scroll = app.scroll;
+            app.build_page().and_then(|()| {
+                app.scroll = scroll;
+                app.layout()
+            })
         }
         WM_DPICHANGED if !app.forced_dpi => {
             app.capture();
             app.dpi = (wp.0 & 0xffff) as u32;
-            let old = [app.font, app.heading_font, app.small_font];
-            app.font = app.make_font(14, false);
-            app.heading_font = app.make_font(28, true);
-            app.small_font = app.make_font(12, false);
+            let old = app.make_fonts();
             for child in [
                 app.nav,
                 app.subtitle,
@@ -2249,14 +3625,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             ] {
                 SendMessageW(child, WM_SETFONT, WPARAM(app.font.0 as usize), LPARAM(1));
             }
-            for child in [app.title, app.brand] {
-                SendMessageW(
-                    child,
-                    WM_SETFONT,
-                    WPARAM(app.heading_font.0 as usize),
-                    LPARAM(1),
-                );
-            }
+            SendMessageW(
+                app.title,
+                WM_SETFONT,
+                WPARAM(app.heading_font.0 as usize),
+                LPARAM(1),
+            );
+            SendMessageW(
+                app.brand,
+                WM_SETFONT,
+                WPARAM(app.title_font.0 as usize),
+                LPARAM(1),
+            );
             for child in [app.status_label, app.byline] {
                 SendMessageW(
                     child,
@@ -2269,7 +3649,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 app.nav,
                 LB_SETITEMHEIGHT,
                 WPARAM(0),
-                LPARAM(app.scale(38) as isize),
+                LPARAM(app.scale(36) as isize),
             );
             let r = *(lp.0 as *const RECT);
             let _ = SetWindowPos(
@@ -2375,6 +3755,33 @@ impl Window {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
         }
+        if !offline {
+            // Fit inside the work area of the monitor Windows chose, centered,
+            // so the footer never starts under the taskbar on a small screen.
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let work = info.rcWork;
+                let mut r = RECT::default();
+                GetWindowRect(hwnd, &mut r)?;
+                let margin = window.state.borrow().scale(24);
+                let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
+                let w = (r.right - r.left).min(work_w - 2 * margin);
+                let h = (r.bottom - r.top).min(work_h - 2 * margin);
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    work.left + (work_w - w) / 2,
+                    work.top + (work_h - h) / 2,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )?;
+            }
+        }
         let _ = ShowWindow(hwnd, if offline { SW_SHOWNOACTIVATE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
         Ok(window)
@@ -2416,7 +3823,14 @@ impl Window {
         )
     }
     unsafe fn capture(&self, path: &Path) -> Result<()> {
-        let _ = UpdateWindow(self.hwnd());
+        // Paint every child now: a rebuilt page's new controls have not
+        // painted yet, and the composed frame would still show the old page.
+        let _ = RedrawWindow(
+            self.hwnd(),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
         capture_owned_window(self.hwnd(), path)
     }
 }
@@ -2430,8 +3844,10 @@ impl Drop for Window {
                 let _ = DestroyWindow(hwnd);
             }
             let mut app = self.state.borrow_mut();
-            for font in [app.font, app.heading_font, app.small_font] {
-                let _ = DeleteObject(font);
+            for font in app.fonts() {
+                if !font.is_invalid() {
+                    let _ = DeleteObject(font);
+                }
             }
             if let Some(w) = app.worker.take() {
                 drop(w.tx);
@@ -2466,7 +3882,9 @@ pub fn run(options: Options) -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = window.state.borrow_mut().reveal_focus();
+            if let Ok(mut app) = window.state.try_borrow_mut() {
+                let _ = app.reveal_focus();
+            }
         }
         Ok(())
     }
@@ -2962,6 +4380,26 @@ unsafe fn capture_owned_window(hwnd: HWND, path: &Path) -> Result<()> {
     let _ = DeleteDC(mem);
     ReleaseDC(hwnd, dc);
     ensure!(lines == h, "Own-window PrintWindow capture failed");
+    // A locked or headless desktop has no composed content: the client area
+    // comes back black. Paint the window tree directly instead.
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    let _ = ClientToScreen(hwnd, &mut origin);
+    let mut client = RECT::default();
+    GetClientRect(hwnd, &mut client)?;
+    let (cx, cy) = (origin.x - r.left, origin.y - r.top);
+    let black = (cy..(cy + client.bottom).min(h)).step_by(4).all(|y| {
+        let row = (h - 1 - y) as usize * w as usize * 4;
+        (cx..(cx + client.right).min(w))
+            .step_by(4)
+            .all(|x| pixels[row + x as usize * 4..row + x as usize * 4 + 3] == [0, 0, 0])
+    });
+    if black {
+        return capture_by_printing(hwnd, path);
+    }
+    write_bmp(path, w, h, &pixels)
+}
+
+fn write_bmp(path: &Path, w: i32, h: i32, pixels: &[u8]) -> Result<()> {
     let mut b = Vec::with_capacity(pixels.len() + 54);
     b.extend_from_slice(b"BM");
     b.extend_from_slice(&((pixels.len() + 54) as u32).to_le_bytes());
@@ -2973,6 +4411,97 @@ unsafe fn capture_owned_window(hwnd: HWND, path: &Path) -> Result<()> {
     b.extend_from_slice(&1u16.to_le_bytes());
     b.extend_from_slice(&32u16.to_le_bytes());
     b.extend_from_slice(&[0; 24]);
-    b.extend_from_slice(&pixels);
+    b.extend_from_slice(pixels);
     std::fs::write(path, b).with_context(|| format!("Could not write {}", path.display()))
+}
+
+/// The client area painted without DWM: the window's background, then every
+/// visible descendant through WM_PRINT from the bottom of the z-order up (so
+/// controls on a card paint over it), each clipped to its parent's client area.
+unsafe fn capture_by_printing(hwnd: HWND, path: &Path) -> Result<()> {
+    use windows::Win32::Foundation::POINT;
+    const PRINT: isize = 0x2 | 0x4 | 0x8; // PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND
+    unsafe fn children(parent: HWND, dc: HDC, root: POINT, clip: RECT) {
+        let mut list = Vec::new();
+        let mut child = GetWindow(parent, GW_CHILD).unwrap_or_default();
+        while !child.0.is_null() {
+            list.push(child);
+            child = GetWindow(child, GW_HWNDNEXT).unwrap_or_default();
+        }
+        for child in list.into_iter().rev() {
+            if !IsWindowVisible(child).as_bool() {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(child, &mut r).is_err() {
+                continue;
+            }
+            let (x, y) = (r.left - root.x, r.top - root.y);
+            let saved = SaveDC(dc);
+            let _ = SetViewportOrgEx(dc, x, y, None);
+            let _ = IntersectClipRect(
+                dc,
+                clip.left - x,
+                clip.top - y,
+                clip.right - x,
+                clip.bottom - y,
+            );
+            SendMessageW(child, WM_PRINT, WPARAM(dc.0 as usize), LPARAM(PRINT));
+            let _ = RestoreDC(dc, saved);
+            // Grandchildren stay inside this child's client area.
+            let mut origin = POINT::default();
+            let _ = ClientToScreen(child, &mut origin);
+            let mut own = RECT::default();
+            let _ = GetClientRect(child, &mut own);
+            let inner = RECT {
+                left: (origin.x - root.x).max(clip.left),
+                top: (origin.y - root.y).max(clip.top),
+                right: (origin.x - root.x + own.right).min(clip.right),
+                bottom: (origin.y - root.y + own.bottom).min(clip.bottom),
+            };
+            if inner.right > inner.left && inner.bottom > inner.top {
+                children(child, dc, root, inner);
+            }
+        }
+    }
+    let mut client = RECT::default();
+    GetClientRect(hwnd, &mut client)?;
+    let (w, h) = (client.right, client.bottom);
+    ensure!(w > 0 && h > 0, "Invalid preview bounds");
+    let dc = GetDC(hwnd);
+    ensure!(!dc.is_invalid(), "GetDC failed");
+    let mem = CreateCompatibleDC(dc);
+    let bitmap = CreateCompatibleBitmap(dc, w, h);
+    let old = SelectObject(mem, bitmap);
+    let mut root = POINT::default();
+    let _ = ClientToScreen(hwnd, &mut root);
+    SendMessageW(hwnd, WM_ERASEBKGND, WPARAM(mem.0 as usize), LPARAM(0));
+    children(hwnd, mem, root, client);
+    SelectObject(mem, old);
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: w,
+            biHeight: h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    let lines = GetDIBits(
+        mem,
+        bitmap,
+        0,
+        h as u32,
+        Some(pixels.as_mut_ptr() as _),
+        &mut info,
+        DIB_RGB_COLORS,
+    );
+    let _ = DeleteObject(bitmap);
+    let _ = DeleteDC(mem);
+    ReleaseDC(hwnd, dc);
+    ensure!(lines == h, "Own-window print capture failed");
+    write_bmp(path, w, h, &pixels)
 }

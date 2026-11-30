@@ -106,19 +106,32 @@ pub(crate) fn default_hotkeys(
         (prefix, 0x28, Action::FocusDown),        // Down
         (shift_prefix, 0x25, Action::MoveColumnLeft),
         (shift_prefix, 0x27, Action::MoveColumnRight),
-        (prefix, 0x51, Action::CloseWindow),        // Q
-        (prefix, 0x0D, terminal),                   // Enter
-        (prefix, 0x46, Action::ToggleFullscreen),   // F
-        (prefix, 0x54, Action::ToggleFloating),     // T
-        (prefix, 0x48, Action::ScrollLeft),         // H
-        (prefix, 0x4C, Action::ScrollRight),        // L
-        (shift_prefix, 0x51, Action::Quit),         // Shift+Q
-        (prefix, 0x20, Action::OverviewToggle),     // Space
-        (prefix, 0x4F, Action::OverviewSelect),     // O
-        (prefix, 0xDC, Action::ColumnToggleTabbed), // \
-        (prefix, 0xDD, Action::TabNext),            // ]
-        (prefix, 0xDB, Action::TabPrev),            // [
-        (prefix, 0x31, Action::FocusWorkspace(1)),  // 1
+        (prefix, 0x51, Action::CloseWindow),      // Q
+        (prefix, 0x0D, terminal),                 // Enter
+        (prefix, 0x46, Action::ToggleFullscreen), // F
+        (prefix, 0x54, Action::ToggleFloating),   // T
+        (prefix, 0x48, Action::ScrollLeft),       // H
+        (prefix, 0x4C, Action::ScrollRight),      // L
+        (shift_prefix, 0x51, Action::Quit),       // Shift+Q
+        (prefix, 0x20, Action::OverviewToggle),   // Space
+        (prefix, 0x4F, Action::OverviewSelect),   // O
+        // Column widths, exactly as the shipped config binds them, so a config that
+        // extends the defaults never silently swaps these keys' meaning.
+        (
+            prefix,
+            0xDB,
+            Action::SetColumnWidth(crate::input::SizeChange::SetProportion(33333)),
+        ), // [  a third of the view
+        (
+            prefix,
+            0xDD,
+            Action::SetColumnWidth(crate::input::SizeChange::SetProportion(66667)),
+        ), // ]  two thirds
+        (prefix, 0xDC, Action::ColumnWidthPresetCycle), // \  cycle the presets
+        // Tabbed column on Shift+T (T is float/tile).  Focus up/down already walks the
+        // tabs of a tabbed column, so the old tab-next/prev chords are not needed.
+        (shift_prefix, 0x54, Action::ColumnToggleTabbed),
+        (prefix, 0x31, Action::FocusWorkspace(1)), // 1
         (prefix, 0x32, Action::FocusWorkspace(2)),
         (prefix, 0x33, Action::FocusWorkspace(3)),
         (prefix, 0x34, Action::FocusWorkspace(4)),
@@ -376,6 +389,47 @@ fn build_hotkey_list(
         );
     }
     (merged, options)
+}
+
+/// The bind table a config resolves to, without a running manager: the opt-in
+/// defaults with config chords replacing collisions, plus each bind's overlay title.
+/// Wiri Settings uses this to show exactly the keys the manager will register.
+pub fn config_bindings(
+    config: &crate::config::Config,
+) -> Vec<crate::overlay::shortcut_guide::Binding> {
+    let (prefix, shift_prefix) = resolve_mod_prefix(&config.input.mod_key);
+    let defaults = if config.binds.extend_defaults {
+        default_hotkeys(
+            prefix,
+            shift_prefix,
+            terminal_action_from_config(Some(config)),
+        )
+    } else {
+        Vec::new()
+    };
+    let mut titles: HashMap<(u32, u32), Option<Option<String>>> = HashMap::new();
+    let mut parsed = Vec::new();
+    for bind in &config.binds.hotkeys {
+        if crate::input::pointer::parse_trigger(&bind.key).is_some() {
+            continue;
+        }
+        if let Ok(row) = bind_to_hotkey(bind, prefix) {
+            titles.insert((row.0, row.1), bind.hotkey_overlay_title.clone());
+            parsed.push(row);
+        }
+    }
+    let (merged, _) = merge_hotkeys(defaults, parsed, config.binds.extend_defaults);
+    merged
+        .into_iter()
+        .map(
+            |(modifiers, vk, action)| crate::overlay::shortcut_guide::Binding {
+                title: titles.get(&(modifiers, vk)).cloned().flatten(),
+                modifiers,
+                vk,
+                action,
+            },
+        )
+        .collect()
 }
 
 /// Keep the low-level switcher hook on the same resolved ordinary bind table.
@@ -1781,8 +1835,9 @@ pub fn show_hotkey_overlay(engine: &Arc<parking_lot::RwLock<TilingEngine>>) -> u
         info!("ShowKeyBindings: cheatsheet overlay not installed (main.rs wiring missing)");
         return 0;
     };
-    // Build a binding row list from the live REGISTERED_BINDINGS snapshot (what Windows actually
-    // accepted); `hide-not-bound` drops the essential actions that have no key.
+    // The guide lists the live REGISTERED_BINDINGS snapshot (every chord the keyboard
+    // hook or Windows really delivers), grouped and worded by `shortcut_guide`.  It never
+    // shows unbound placeholders, so `hide-not-bound` is always satisfied.
     let raw = current_bindings();
     let (prefix, hide_not_bound) = engine
         .read()
@@ -1794,15 +1849,25 @@ pub fn show_hotkey_overlay(engine: &Arc<parking_lot::RwLock<TilingEngine>>) -> u
             )
         })
         .unwrap_or((crate::input::DEFAULT_MOD_KEY, false));
-    let rows = crate::overlay::hotkey_rows::curated_rows(&raw, prefix, hide_not_bound);
+    let bindings: Vec<crate::overlay::shortcut_guide::Binding> = raw
+        .iter()
+        .filter_map(|b| {
+            Some(crate::overlay::shortcut_guide::Binding {
+                modifiers: b.modifiers,
+                vk: b.vk_code,
+                action: b.overlay_action.clone()?,
+                title: b.title.clone(),
+            })
+        })
+        .collect();
+    let guide = crate::overlay::shortcut_guide::build(&bindings, prefix);
+    let count = guide.row_count();
     info!(
         "ShowKeyBindings: toggling cheatsheet with {} rows (hide-not-bound {})",
-        rows.len(),
-        hide_not_bound
+        count, hide_not_bound
     );
-    let count = rows.len();
     let was_visible = cs.is_visible();
-    cs.toggle(rows);
+    cs.toggle(guide);
     // niri announces the hotkey list when it opens (not when it closes).
     if !was_visible {
         crate::a11y::announce_hotkey_list();
@@ -2384,6 +2449,135 @@ mod tests {
                 action,
                 mods,
                 vk
+            );
+        }
+    }
+
+    #[test]
+    fn the_built_in_keymap_agrees_with_the_shipped_config() {
+        // `extend-defaults` stacks the built-in table under the config.  Where both bind a
+        // chord they must mean the same thing, or a key silently changes meaning
+        // depending on which file a user happens to have.
+        let config =
+            crate::config::parse_kdl_config(include_str!("../../resources/default_config.kdl"))
+                .expect("shipped config parses");
+        let (prefix, shift_prefix) = resolve_mod_prefix(&config.input.mod_key);
+        let defaults = default_hotkeys(prefix, shift_prefix, Action::SpawnCmd("t".into()));
+        let mut compared = 0;
+        for bind in &config.binds.hotkeys {
+            let Ok((mods, vk, action)) = bind_to_hotkey(bind, prefix) else {
+                continue;
+            };
+            if matches!(action, Action::Spawn(_) | Action::SpawnCmd(_)) {
+                continue;
+            }
+            if let Some((_, _, built_in)) = defaults.iter().find(|(m, v, _)| *m == mods && *v == vk)
+            {
+                compared += 1;
+                assert_eq!(
+                    built_in,
+                    &action,
+                    "{} means {:?} built in but {:?} in the shipped config",
+                    bind.chord_text(),
+                    built_in,
+                    action
+                );
+            }
+        }
+        assert!(compared > 40, "only {compared} shared chords compared");
+    }
+
+    #[test]
+    fn the_built_in_keymap_reads_as_a_complete_guide() {
+        let config = crate::config::Config::default_config();
+        let guide =
+            crate::overlay::shortcut_guide::build(&config_bindings(&config), MOD_CTRL | MOD_ALT);
+        assert!(guide.find("Tabbed column").is_some(), "{}", guide.text());
+        assert!(
+            guide.find("Column width ⅓ / ⅔").is_some(),
+            "{}",
+            guide.text()
+        );
+        assert!(
+            guide.sections.iter().all(|s| s.title != "More"),
+            "{}",
+            guide.text()
+        );
+    }
+
+    /// The config and the expected rows of live gate h80 (scripts/live-phases/lane-p.ps1):
+    /// 22 binds read as 16 rows, because the six direction pairs share a row.
+    #[test]
+    fn the_live_guide_gate_config_reads_as_sixteen_plain_rows() {
+        let actions = [
+            "show-hotkey-overlay",
+            "quit",
+            "close-window",
+            "focus-column-left",
+            "focus-column-right",
+            "move-column-left",
+            "move-column-right",
+            "focus-workspace-down",
+            "focus-workspace-up",
+            "move-column-to-workspace-down",
+            "move-column-to-workspace-up",
+            "switch-preset-column-width",
+            "maximize-column",
+            "consume-or-expel-window-left",
+            "consume-or-expel-window-right",
+            "toggle-window-floating",
+            "switch-focus-between-floating-and-tiling",
+            "toggle-overview",
+            "spawn \"notepad.exe\"",
+            "focus-window-up",
+            "focus-window-down",
+            "fullscreen-window",
+        ];
+        let mut kdl = String::from(
+            "hotkey-overlay { skip-at-startup; hide-not-bound; }\nbinds {\n    extend-defaults false\n",
+        );
+        for (i, action) in actions.iter().enumerate() {
+            kdl.push_str(&format!(
+                "    Ctrl+Alt+Shift+{} {{ {action}; }}\n",
+                (b'A' + i as u8) as char
+            ));
+        }
+        kdl.push_str("}\n");
+        let decoded = crate::config::decode::decode_text(&kdl, "h80", None);
+        assert!(!decoded.has_errors(), "{kdl}");
+        let guide = crate::overlay::shortcut_guide::build(
+            &config_bindings(&decoded.config),
+            MOD_CTRL | MOD_ALT,
+        );
+        let labels: Vec<&str> = guide
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|r| r.label.as_str()))
+            .collect();
+        let expected = [
+            "Show shortcut guide",
+            "Quit Wiri",
+            "Close window",
+            "Focus left / right",
+            "Move column left / right",
+            "Workspace up / down",
+            "Column to workspace up / down",
+            "Cycle column widths",
+            "Full-width column",
+            "Window into column left / right",
+            "Float or tile",
+            "Switch floating / tiled focus",
+            "Overview",
+            "Open Notepad",
+            "Focus up / down",
+            "Fullscreen",
+        ];
+        assert_eq!(guide.row_count(), expected.len(), "{}", guide.text());
+        for label in expected {
+            assert!(
+                labels.contains(&label),
+                "{label} missing:\n{}",
+                guide.text()
             );
         }
     }
