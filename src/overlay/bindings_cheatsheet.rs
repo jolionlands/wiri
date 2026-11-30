@@ -24,7 +24,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Ask the guide's thread to repaint the current page.
@@ -221,6 +221,19 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// The DPI the sheet is sized with: the scale of the OUTPUT it is placed on, not the foreground
+/// window's own.  A DPI-unaware application reports 96 DPI for itself even when it sits on a 125%
+/// output (`GetDpiForWindow`), while niri sizes the sheet with the output's scale; so the monitor's
+/// effective DPI wins whenever Windows reports it.  Never below 96 DPI.
+fn sheet_dpi(monitor_dpi: u32, window_dpi: u32) -> u32 {
+    let reported = if monitor_dpi >= 96 {
+        monitor_dpi
+    } else {
+        window_dpi
+    };
+    reported.max(96)
+}
+
 /// The work area and scale of the monitor with the foreground window.
 fn focused_work_area() -> (Rect, f64) {
     unsafe {
@@ -230,14 +243,21 @@ fn focused_work_area() -> (Rect, f64) {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let (mut dx, mut dy) = (96u32, 96u32);
-        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() {
-            dx.max(96) as f64 / 96.0
-        } else {
-            1.0
-        };
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
             let r = info.rcWork;
+            let mut monitor_dpi: u32 = 0;
+            let mut monitor_dpi_y: u32 = 0;
+            if GetDpiForMonitor(
+                monitor,
+                MDT_EFFECTIVE_DPI,
+                &mut monitor_dpi,
+                &mut monitor_dpi_y,
+            )
+            .is_err()
+            {
+                monitor_dpi = 0;
+            }
+            let dpi = sheet_dpi(monitor_dpi, GetDpiForWindow(fg));
             (
                 Rect::new(
                     r.left,
@@ -245,7 +265,7 @@ fn focused_work_area() -> (Rect, f64) {
                     (r.right - r.left).max(1) as u32,
                     (r.bottom - r.top).max(1) as u32,
                 ),
-                scale,
+                f64::from(dpi) / 96.0,
             )
         } else {
             (Rect::new(0, 0, 1366, 728), 1.0)
@@ -380,5 +400,18 @@ mod tests {
         assert!(!dismiss_on_key(0x41, true));
         assert!(!dismiss_on_key(0x41, false));
         assert!(!HELD[0x41].load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_sheet_is_sized_by_the_output_scale_not_the_foreground_window() {
+        // A DPI-unaware application on a 125% output reports 96 DPI for itself; the sheet must
+        // still be sized for the output (niri: the output's scale).
+        assert_eq!(sheet_dpi(120, 96), 120);
+        assert_eq!(sheet_dpi(144, 96), 144);
+        // An output whose DPI Windows does not report falls back to the window's own value.
+        assert_eq!(sheet_dpi(0, 144), 144);
+        // Never below 96 DPI, and a plain 96 DPI pair stays 1.0.
+        assert_eq!(sheet_dpi(0, 0), 96);
+        assert_eq!(sheet_dpi(96, 96), 96);
     }
 }
