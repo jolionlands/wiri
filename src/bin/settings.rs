@@ -29,9 +29,9 @@ struct Args {
     page: usize,
     #[arg(long, default_value_t = 0)]
     dpi: u32,
-    #[arg(long, default_value_t = 1000)]
+    #[arg(long, default_value_t = 1120)]
     width: i32,
-    #[arg(long, default_value_t = 760)]
+    #[arg(long, default_value_t = 780)]
     height: i32,
     /// Appearance override for native previews; normally follows Windows.
     #[arg(long, value_enum, default_value = "system")]
@@ -39,6 +39,45 @@ struct Args {
     /// Exercise the real controls using an isolated configuration fixture.
     #[arg(long)]
     self_test: Option<PathBuf>,
+    /// Render the on-screen shortcut guide for this config to a BMP, over a plain
+    /// backdrop.  --width/--height are the work area in logical pixels, --dpi its scale.
+    #[arg(long)]
+    render_guide: Option<PathBuf>,
+}
+
+/// The guide exactly as the manager would build it for `config`, painted offscreen.
+fn render_guide(
+    config: &std::path::Path,
+    out: &std::path::Path,
+    appearance: wiri::settings::theme::Appearance,
+    dpi: u32,
+    width: i32,
+    height: i32,
+) -> anyhow::Result<()> {
+    let decoded = wiri::config::decode::decode_file(config);
+    anyhow::ensure!(!decoded.has_errors(), "The configuration has errors.");
+    let config = decoded.config;
+    let prefix =
+        wiri::input::mod_key_flags(&config.input.mod_key).unwrap_or(wiri::input::DEFAULT_MOD_KEY);
+    let guide = wiri::overlay::shortcut_guide::build(
+        &wiri::backend::message_loop::config_bindings(&config),
+        prefix,
+    );
+    let theme = wiri::settings::theme::Theme::load(appearance);
+    let palette = wiri::overlay::guide_paint::Palette::card(&theme);
+    let scale = dpi.max(96) as f64 / 96.0;
+    let card = wiri::overlay::guide_paint::render_card(
+        &guide,
+        &palette,
+        scale,
+        (width as f64 * scale) as i32,
+        (height as f64 * scale) as i32,
+        0,
+    )
+    .ok_or_else(|| anyhow::anyhow!("The guide could not be painted."))?;
+    let backdrop = if theme.dark { 0x2f3b48 } else { 0x9fb2c4 };
+    std::fs::write(out, wiri::overlay::guide_paint::card_bmp(&card, backdrop))?;
+    Ok(())
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -53,7 +92,10 @@ fn main() {
             error.exit()
         }
     };
-    let testing = args.validate || args.render.is_some() || args.self_test.is_some();
+    let testing = args.validate
+        || args.render.is_some()
+        || args.self_test.is_some()
+        || args.render_guide.is_some();
     let result = (|| -> anyhow::Result<()> {
         if let Some(out) = args.self_test {
             return wiri::settings::ui::self_test(&out);
@@ -61,7 +103,7 @@ fn main() {
         let selected = wiri::config::search::resolve(args.config);
         // Match the daemon's first-run policy. Explicit CLI/environment paths
         // and offline validation/preview never create a configuration.
-        if !args.validate && args.render.is_none() {
+        if !args.validate && args.render.is_none() && args.render_guide.is_none() {
             selected.create_default()?;
         }
         let path = if selected.path.is_absolute() {
@@ -69,6 +111,14 @@ fn main() {
         } else {
             std::env::current_dir()?.join(selected.path)
         };
+        let appearance = match args.theme {
+            PreviewTheme::System => wiri::settings::theme::Appearance::System,
+            PreviewTheme::Light => wiri::settings::theme::Appearance::Light,
+            PreviewTheme::Dark => wiri::settings::theme::Appearance::Dark,
+        };
+        if let Some(out) = &args.render_guide {
+            return render_guide(&path, out, appearance, args.dpi, args.width, args.height);
+        }
         if args.validate {
             let document = wiri::settings::document::SettingsDocument::load(&path)?;
             wiri::logging::attach_parent_console();
@@ -82,11 +132,7 @@ fn main() {
             dpi: args.dpi,
             width: args.width,
             height: args.height,
-            appearance: match args.theme {
-                PreviewTheme::System => wiri::settings::theme::Appearance::System,
-                PreviewTheme::Light => wiri::settings::theme::Appearance::Light,
-                PreviewTheme::Dark => wiri::settings::theme::Appearance::Dark,
-            },
+            appearance,
         })
     })();
     if let Err(error) = result {

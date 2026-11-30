@@ -1710,7 +1710,7 @@ fn print_bindings_table(resp: &serde_json::Value) {
         outln!("No live bindings reported by the daemon.");
         outln!("(Hotkey thread may not have started yet — try again in a moment.)");
         outln!();
-        outln!("Default bindings (Ctrl+Alt prefix):");
+        outln!("Built-in shortcuts:");
         outln!();
         print_default_bindings_table();
         return;
@@ -1746,88 +1746,17 @@ fn print_bindings_table(resp: &serde_json::Value) {
     );
 }
 
-/// Print the hardcoded default bindings table as a fallback (no daemon needed).
+/// Print the built-in keymap as a fallback (no daemon needed): the same grouped,
+/// plain-word guide the on-screen shortcut guide and Wiri Settings show.
 fn print_default_bindings_table() {
-    // Mirror of `default_bindings_table("Ctrl+Alt")` in overlay/bindings_cheatsheet.rs.
-    let p = "Ctrl+Alt";
-    let s = "Ctrl+Alt+Shift";
-    let defaults: &[(&str, &str)] = &[
-        ("Ctrl+Alt+Left", "focus-column-left"),
-        ("Ctrl+Alt+Right", "focus-column-right"),
-        ("Ctrl+Alt+Up", "focus-up"),
-        ("Ctrl+Alt+Down", "focus-down"),
-        (&format!("{}+Left", s), "move-column-left"),
-        (&format!("{}+Right", s), "move-column-right"),
-        (&format!("{}+Q", p), "close-window"),
-        (&format!("{}+Enter", p), "spawn (terminal)"),
-        (&format!("{}+F", p), "toggle-fullscreen"),
-        (&format!("{}+T", p), "toggle-floating"),
-        (&format!("{}+H", p), "scroll-left"),
-        (&format!("{}+L", p), "scroll-right"),
-        (&format!("{}+Q", s), "quit"),
-        (&format!("{}+Space", p), "overview-toggle"),
-        ("Escape", "exit overview / resize mode"),
-        (&format!("{}+O", p), "overview-select"),
-        (&format!("{}+\\", p), "column-toggle-tabbed"),
-        (&format!("{}+]", p), "tab-next"),
-        (&format!("{}+[", p), "tab-prev"),
-        (&format!("{}+1…9", p), "focus-workspace-N"),
-        (&format!("{}+1…9", s), "move-to-workspace-N"),
-        (&format!("{}+PageUp", p), "focus-workspace-up"),
-        (&format!("{}+PageDown", p), "focus-workspace-down"),
-        (&format!("{}+R", p), "enter-resize-mode"),
-        (&format!("{}+R", s), "center-column"),
-        (&format!("{}+W", p), "column-width-cycle"),
-        (&format!("{}+-", p), "resize-column-left"),
-        (&format!("{}++", p), "resize-column-right"),
-        (&format!("{}+`", p), "focus-previous (alt-tab)"),
-        (&format!("{}+P", p), "screenshot"),
-        (&format!("{}+A", p), "toggle-always-on-top"),
-        (&format!("{}+,", p), "consume-window-into-column"),
-        (&format!("{}+.", p), "expel-window-from-column"),
-        (&format!("{}+E", p), "expand-column-to-available"),
-        (&format!("{}+F", s), "maximize-column"),
-        (&format!("{}+L", s), "grow-column-width"),
-        (&format!("{}+H", s), "shrink-column-width"),
-        (&format!("{}+K", s), "grow-tile-height"),
-        (&format!("{}+J", s), "shrink-tile-height"),
-        (&format!("{}+PageUp", s), "move-workspace-up"),
-        (&format!("{}+PageDown", s), "move-workspace-down"),
-        (&format!("{}+Up", s), "move-column-to-workspace-up"),
-        (&format!("{}+Down", s), "move-column-to-workspace-down"),
-        (&format!("{}+,", s), "move-column-to-monitor-left"),
-        (&format!("{}+.", s), "move-column-to-monitor-right"),
-        (&format!("{}+S", p), "toggle-sticky"),
-        (&format!("{}+?", s), "show-key-bindings (cheatsheet)"),
-        (&format!("{}+Home", p), "focus-column-first"),
-        (&format!("{}+End", p), "focus-column-last"),
-        (&format!("{}+Home", s), "move-column-to-first"),
-        (&format!("{}+End", s), "move-column-to-last"),
-        (&format!("{}+[", s), "consume-or-expel-window-left"),
-        (&format!("{}+]", s), "consume-or-expel-window-right"),
-        (&format!("{}+K", p), "move-window-up"),
-        (&format!("{}+J", p), "move-window-down"),
-    ];
-
-    let chord_w = 28usize;
-    let action_w = 36usize;
-    outln!("  {:<cw$}  {}", "Chord", "Action", cw = chord_w);
-    outln!(
-        "  {:<cw$}  {}",
-        "─".repeat(chord_w),
-        "─".repeat(action_w),
-        cw = chord_w
-    );
-    for (chord, action) in defaults {
-        outln!(
-            "  {:<cw$}  {}",
-            truncate(chord, chord_w),
-            action,
-            cw = chord_w
-        );
+    let config = wiri::config::Config::default_config();
+    let bindings = wiri::backend::message_loop::config_bindings(&config);
+    let guide = wiri::overlay::shortcut_guide::build(&bindings, wiri::input::DEFAULT_MOD_KEY);
+    for line in guide.text().lines() {
+        outln!("  {}", line);
     }
     outln!();
-    outln!("  {} built-in bindings.", defaults.len());
+    outln!("  {} built-in shortcuts.", bindings.len());
 }
 
 // ---------------------------------------------------------------------------
