@@ -44,7 +44,67 @@ pub struct IpcServer {
     mirror: parking_lot::Mutex<Mirror>,
     /// The last `config_loaded` event, which a new subscriber gets after the state (niri sends
     /// how the config loaded on connect).
-    last_config: parking_lot::Mutex<Option<IpcEvent>>,
+    last_config: parking_lot::Mutex<(u64, Option<IpcEvent>)>,
+}
+
+#[cfg(test)]
+mod settings_status_tests {
+    use super::*;
+    #[test]
+    fn settings_status_reports_actual_config_and_does_not_request_reload() {
+        let server = IpcServer::new();
+        server.set_config_path(std::path::PathBuf::from(r"C:\Users\owner\custom.kdl"));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        server.set_reload_sender(tx);
+        let reply = server.process_message(IpcMessage::SettingsStatus);
+        assert_eq!(reply["success"], true);
+        assert_eq!(reply["result"]["config_path"], r"C:\Users\owner\custom.kdl");
+        assert_eq!(reply["result"]["pid"], std::process::id());
+        assert_eq!(reply["result"]["version"], crate::version_string());
+        assert!(is_query(&IpcMessage::SettingsStatus));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn placement_preview_is_read_only_and_has_a_nullable_rectangle() {
+        let request = super::super::wire::decode(serde_json::json!({
+            "type": "preview_window_placement",
+            "window_hwnd": 0
+        }))
+        .unwrap();
+        assert!(is_query(&request.message));
+        assert_eq!(
+            IpcServer::new().process_message(request.message),
+            serde_json::json!({"success": true, "result": {"rect": null}})
+        );
+    }
+
+    #[test]
+    fn settings_status_keeps_reload_revision_and_failure_from_one_snapshot() {
+        let server = Arc::new(IpcServer::new());
+        std::thread::scope(|scope| {
+            let publisher = Arc::clone(&server);
+            scope.spawn(move || {
+                for revision in 1..=2000 {
+                    publisher.broadcast_event(IpcEvent::ConfigLoaded {
+                        config_path: "fixture.kdl".into(),
+                        failed: revision % 2 == 1,
+                        error: Some(revision.to_string()),
+                        warnings: 0,
+                    });
+                }
+            });
+            for _ in 0..2000 {
+                let reply = server.process_message(IpcMessage::SettingsStatus);
+                let value = &reply["result"];
+                let revision = value["config_revision"].as_u64().unwrap();
+                assert_eq!(value["config_failed"], revision % 2 == 1);
+                if revision != 0 {
+                    assert_eq!(value["config_error"], revision.to_string());
+                }
+            }
+        });
+    }
 }
 
 /// See [`IpcServer::mirror`].
@@ -70,7 +130,7 @@ impl IpcServer {
             reload_tx: parking_lot::Mutex::new(None),
             config_path: parking_lot::Mutex::new(None),
             mirror: parking_lot::Mutex::new(Mirror::default()),
-            last_config: parking_lot::Mutex::new(None),
+            last_config: parking_lot::Mutex::new((0, None)),
         }
     }
 
@@ -108,7 +168,9 @@ impl IpcServer {
     pub fn broadcast_event(&self, event: IpcEvent) {
         // How the config loaded is part of what a new subscriber is told first.
         if matches!(event, IpcEvent::ConfigLoaded { .. }) {
-            *self.last_config.lock() = Some(event.clone());
+            let mut state = self.last_config.lock();
+            state.0 = state.0.saturating_add(1);
+            state.1 = Some(event.clone());
         }
         let _ = self.event_tx.send(event);
     }
@@ -198,7 +260,7 @@ impl IpcServer {
         let unheard = self.sync_locked(&mut mirror);
         let receiver = self.event_tx.subscribe();
         let mut replay = state::replay(&mirror.last);
-        if let Some(config) = self.last_config.lock().clone() {
+        if let Some(config) = self.last_config.lock().1.clone() {
             replay.push(config);
         }
         // niri's stream opens with the state replay ending in ConfigLoaded; notices that were
@@ -568,6 +630,35 @@ impl IpcServer {
             }
         }
         match message {
+            IpcMessage::PreviewWindowPlacement { window_hwnd } => {
+                let rect = self.engine.as_ref().zip(self.backend.as_ref()).and_then(
+                    |(engine, backend)| {
+                        let id = crate::utils::WindowId::new(window_hwnd);
+                        if engine.try_read()?.tiled_windows().contains_key(&id) {
+                            return None;
+                        }
+                        let window = super::queries::hidden_placement_window(window_hwnd)?;
+                        // WM_GETMINMAXINFO runs on the application's thread. Keep that wait
+                        // short and outside the layout lock.
+                        let bounds = backend.preview_native_bounds(window_hwnd)?;
+                        let current = super::queries::hidden_placement_window(window_hwnd)?;
+                        if current.process_id != window.process_id
+                            || current.class_name != window.class_name
+                            || current.bounds != window.bounds
+                        {
+                            return None;
+                        }
+                        let engine = engine.try_read()?;
+                        engine.preview_window_placement(&current, bounds, backend)
+                    },
+                );
+                serde_json::json!({"success": true, "result": {"rect": rect.map(|rect| {
+                    serde_json::json!({
+                        "x": rect.loc.x, "y": rect.loc.y,
+                        "width": rect.size.w, "height": rect.size.h,
+                    })
+                })}})
+            }
             IpcMessage::GetState => {
                 if let Some(engine) = &self.engine {
                     let eng = engine.read();
@@ -684,6 +775,27 @@ impl IpcServer {
             }
             IpcMessage::ReturnError => {
                 serde_json::json!({"success":false,"error":"example error requested by ReturnError"})
+            }
+            IpcMessage::SettingsStatus => {
+                let (revision, failed, error) = {
+                    let state = self.last_config.lock();
+                    match state.1.as_ref() {
+                        Some(IpcEvent::ConfigLoaded { failed, error, .. }) => {
+                            (state.0, *failed, error.clone())
+                        }
+                        _ => (state.0, false, None),
+                    }
+                };
+                let identity = crate::settings::controller::RuntimeIdentity {
+                    pid: std::process::id(),
+                    version: crate::version_string(),
+                    config_path: self.config_path.lock().clone().unwrap_or_default(),
+                    executable: std::env::current_exe().unwrap_or_default(),
+                    config_failed: failed,
+                    config_error: error,
+                    config_revision: revision,
+                };
+                serde_json::json!({"success":true,"result":identity})
             }
             IpcMessage::Version => {
                 let reply = VersionResponse {
@@ -2376,6 +2488,7 @@ fn is_query(message: &IpcMessage) -> bool {
     matches!(
         message,
         IpcMessage::GetState
+            | IpcMessage::PreviewWindowPlacement { .. }
             | IpcMessage::WindowList
             | IpcMessage::WindowFind { .. }
             | IpcMessage::WorkspaceList
@@ -2399,6 +2512,7 @@ fn is_query(message: &IpcMessage) -> bool {
             | IpcMessage::PickWindow
             | IpcMessage::PickColor
             | IpcMessage::Version
+            | IpcMessage::SettingsStatus
             | IpcMessage::ReturnError
     )
 }

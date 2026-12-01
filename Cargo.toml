@@ -1,6 +1,6 @@
 [package]
 name = "wiri"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 
 [features]
@@ -14,6 +14,10 @@ path = "src/main.rs"
 [[bin]]
 name = "wiri-ctl"
 path = "src/bin/ctl.rs"
+
+[[bin]]
+name = "wiri-settings"
+path = "src/bin/settings.rs"
 
 [dependencies]
 anyhow = "1.0"

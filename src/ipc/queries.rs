@@ -466,6 +466,47 @@ pub fn change_output(
     Ok(json!({"output": monitor.name, "temporary": true}))
 }
 
+/// Only look at top-level windows on the calling daemon thread's desktop. The
+/// pipe itself is per user/session and may be reached from another desktop.
+pub(super) fn hidden_placement_window(hwnd: isize) -> Option<crate::backend::WindowInfo> {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsIconic, IsZoomed};
+
+    unsafe extern "system" fn find_window(hwnd: HWND, state: LPARAM) -> BOOL {
+        let (target, found) = unsafe { &mut *(state.0 as *mut (isize, bool)) };
+        if hwnd.0 as isize == *target {
+            *found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut state = (hwnd, false);
+    // The callback only borrows state during this synchronous enumeration.
+    let _ = unsafe { EnumWindows(Some(find_window), LPARAM(&mut state as *mut _ as isize)) };
+    if !state.1 {
+        return None;
+    }
+    let native = HWND(hwnd as *mut _);
+    let window = crate::backend::WindowInfo::new(native);
+    if window.is_visible
+        || window.process_id == 0
+        || !window.has_tileable_identity()
+        || unsafe { IsIconic(native).as_bool() || IsZoomed(native).as_bool() }
+    {
+        return None;
+    }
+    let mut facts = crate::window::gather_skip_facts(native);
+    if facts.visible {
+        return None;
+    }
+    // Test the same native eligibility as admission, assuming only that this
+    // hidden window will acquire WS_VISIBLE.
+    facts.visible = true;
+    (crate::window::classify_skip(&facts).is_none() && !crate::window::should_auto_float(&facts))
+        .then_some(window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

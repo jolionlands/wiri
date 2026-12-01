@@ -18,6 +18,9 @@ impl TilingEngine {
     /// rectangle wiri's own SetWindowPos batch left there.  Returns true when the layout
     /// changed (and has been re-applied).
     pub fn note_window_self_resized(&mut self, id: WindowId, backend: &BackendHandle) -> bool {
+        if backend.display_change_deadline().is_some() {
+            return false;
+        }
         let Some(observed) = Self::live_window_rect(id) else {
             return false;
         };

@@ -390,6 +390,10 @@ accepted with a warning.
 overview {
     zoom 0.5                      // 0 to 1; lower values make the workspaces smaller
     backdrop-color "#262626"      // behind the workspaces
+    wallpaper {                   // optional Windows wallpaper backdrop
+        opacity 0.82              // 0 to 1, blended with backdrop-color
+        blur 8                    // 0 for sharp, up to 64 for softer detail
+    }
     workspace-shadow {            // off; or softness / spread / offset / color
         softness 40
         spread 10
@@ -401,9 +405,12 @@ overview {
 
 The overview is a camera over the real workspaces, drawn by a session-local window of live DWM
 previews; applications keep their size. The opening and closing spring is `animations {
-overview-open-close { ... } }` (it follows `off` and `slowdown`). The host is opaque (previews of
-other applications need that), so an alpha in `backdrop-color` or the shadow colour blends with
-black, not with your wallpaper. In the overview: click a window to focus it, drag it onto a
+overview-open-close { ... } }` (it follows `off` and `slowdown`). The host is
+opaque for DWM previews. With `wallpaper { ... }`, Wiri reads the current Windows
+wallpaper for the overview's monitor on each open and crops it to fill the view.
+A monitor with a solid-color desktop or an unavailable image uses `backdrop-color`.
+Omit the wallpaper block or use `wallpaper { off; }` to use the solid backdrop.
+To focus a window in overview, click it or navigate with the arrow keys and press Enter. Drag it onto a
 workspace or into the gap above, between or below workspaces, use the wheel to change workspace,
 drag with the right button to scroll the view; with a touchscreen the primary finger pans and
 resting on a window picks it up. All normal binds keep working.

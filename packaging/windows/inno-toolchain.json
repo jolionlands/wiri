@@ -1,0 +1,15 @@
+{
+  "tool": "Inno Setup",
+  "version": "7.1.1",
+  "edition": "x64 compiler; builds 32-bit setup engines supporting Windows on Arm",
+  "official_download_page": "https://jrsoftware.org/isdl.php",
+  "official_verification_instructions": "https://jrsoftware.org/isdl-verify.php",
+  "official_asset": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
+  "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0",
+  "verified_utc": "2026-11-12T02:18:11.7704103Z",
+  "authenticode_status": "Valid",
+  "publisher": "CN=Pyrsys B.V., O=Pyrsys B.V., S=Noord-Holland, C=NL",
+  "signer_thumbprint": "E0AB19C8D38CBF9C44709925122A7A02F8C70CB7",
+  "extraction": "/PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS /TASKS=\"\" /DIR=\"<owned tools directory>\"",
+  "scope": "Build dependency only. The compiler is not bundled in Wiri. This verification does not sign the locally built Wiri package."
+}

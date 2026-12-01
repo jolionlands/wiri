@@ -32,6 +32,14 @@ pub fn dialect(value: &Value) -> Dialect {
 pub fn decode(value: Value) -> Result<Request, String> {
     let style = dialect(&value);
     let adjacent = match style {
+        Dialect::Wiri
+            if value["type"] == "preview_window_placement" && value.get("data").is_none() =>
+        {
+            json!({
+                "type": "preview_window_placement",
+                "data": {"window_hwnd": value["window_hwnd"]},
+            })
+        }
         Dialect::Wiri => value,
         Dialect::Niri => {
             let (name, data) = match value {

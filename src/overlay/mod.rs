@@ -2,6 +2,7 @@
 pub mod bindings_cheatsheet;
 pub mod compositor;
 pub mod decor;
+pub mod guide_paint;
 pub mod hotkey_rows;
 pub mod markup_text;
 pub mod overview_banner;
@@ -10,6 +11,7 @@ pub mod pango_markup;
 pub mod recent_windows;
 pub mod screenshot_selection;
 pub mod screenshot_ui;
+pub mod shortcut_guide;
 pub mod status_bar;
 pub mod thumbnail_overview;
 pub mod workspace_indicator;

@@ -539,6 +539,7 @@ pub struct SkipFacts {
 
 /// Window classes that are never managed.  Compared case-insensitively.
 const SKIP_CLASSES: &[&str] = &[
+    "WiriSettingsWindow",
     "Progman",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
@@ -551,6 +552,24 @@ const SKIP_CLASSES: &[&str] = &[
     // Hidden helper window every console session owns.
     "PseudoConsoleWindow",
 ];
+
+/// Include owned dialogs, whose keyboard input belongs to Settings as well.
+pub fn foreground_is_settings() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER,
+    };
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_invalid() {
+            return false;
+        }
+        let root = GetAncestor(foreground, GA_ROOTOWNER);
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(if root.is_invalid() { foreground } else { root }, &mut name);
+        String::from_utf16_lossy(&name[..n.max(0) as usize])
+            .eq_ignore_ascii_case("WiriSettingsWindow")
+    }
+}
 
 /// Decide whether a window must be left alone.  Returns the reason when it
 /// must, `None` when it may be tiled.
@@ -579,7 +598,7 @@ pub fn classify_skip(f: &SkipFacts) -> Option<&'static str> {
     if f.cloaked {
         return Some("cloaked by DWM");
     }
-    if f.width < 80 || f.height < 60 {
+    if !has_tileable_area(f.width, f.height) {
         return Some("too small");
     }
     let class = f.class_name.to_ascii_lowercase();
@@ -590,6 +609,10 @@ pub fn classify_skip(f: &SkipFacts) -> Option<&'static str> {
         return Some("system or hosted window class");
     }
     None
+}
+
+pub(crate) fn has_tileable_area(width: u32, height: u32) -> bool {
+    width >= 80 && height >= 60
 }
 
 /// Dialog/parent hints correspond to niri's transient-parent auto-floating. An
@@ -671,7 +694,7 @@ pub fn gather_skip_facts(hwnd: HWND) -> SkipFacts {
 
     let (width, height) = get_window_bounds(hwnd)
         .map(|b| (b.size.w, b.size.h))
-        .unwrap_or((u32::MAX, u32::MAX));
+        .unwrap_or((0, 0));
 
     let mut class_name_buf = [0u16; 256];
     let class_len = unsafe { GetClassNameW(hwnd, &mut class_name_buf) };
@@ -738,8 +761,8 @@ pub fn get_window_bounds(hwnd: HWND) -> Option<Rect> {
             Some(Rect::new(
                 rect.left,
                 rect.top,
-                (rect.right - rect.left) as u32,
-                (rect.bottom - rect.top) as u32,
+                rect.right.saturating_sub(rect.left).max(0) as u32,
+                rect.bottom.saturating_sub(rect.top).max(0) as u32,
             ))
         } else {
             None
@@ -1050,5 +1073,12 @@ mod tests {
         let mut f = normal_window();
         f.class_name = "CASCADIA_HOSTING_WINDOW_CLASS".to_string();
         assert_eq!(classify_skip(&f), None);
+    }
+
+    #[test]
+    fn settings_companion_is_never_tiled() {
+        let mut facts = normal_window();
+        facts.class_name = "WiriSettingsWindow".into();
+        assert!(classify_skip(&facts).is_some());
     }
 }

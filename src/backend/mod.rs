@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -24,6 +25,8 @@ use tracing::{debug, info, warn};
 const SELF_APPLIED_RECENT_MS: u128 = 250;
 /// Stale entries are pruned when older than this (prevents unbounded growth).
 const SELF_APPLIED_PRUNE_MS: u128 = 1000;
+/// Allow Windows to finish repositioning applications and the taskbar after a display change.
+const DISPLAY_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(500);
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
@@ -33,11 +36,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE};
 #[cfg_attr(test, allow(unused_imports))]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MoveWindow, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, HWND_TOP,
-    SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, HWND_TOP, SET_WINDOW_POS_FLAGS,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
 };
 
 /// Identifies wiri's activation nudge so it cannot count as application input.
@@ -372,15 +375,14 @@ pub enum BackendEvent {
     WindowShown {
         hwnd: isize,
     },
+    /// A visible window grew large enough to be considered for admission.
+    WindowSizeReady {
+        hwnd: isize,
+    },
     WindowHidden {
         hwnd: isize,
     },
-    MonitorConnected {
-        id: u64,
-    },
-    MonitorDisconnected {
-        id: u64,
-    },
+    DisplaysChanged,
     ForegroundChanged {
         hwnd: isize,
         stamp: ForegroundStamp,
@@ -465,18 +467,11 @@ impl WindowInfo {
         let mut class_name = [0u16; 256];
         let title_len = unsafe { GetWindowTextW(hwnd, &mut title) };
         let class_len = unsafe { GetClassNameW(hwnd, &mut class_name) };
-        let mut rect = RECT::default();
         let mut process_id = 0u32;
         unsafe {
-            let _ = GetWindowRect(hwnd, &mut rect);
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
         }
-        let bounds = Rect::new(
-            rect.left,
-            rect.top,
-            (rect.right - rect.left) as u32,
-            (rect.bottom - rect.top) as u32,
-        );
+        let bounds = crate::window::get_window_bounds(hwnd).unwrap_or_default();
         Self {
             hwnd: hwnd.0 as isize,
             title: String::from_utf16_lossy(&title[..title_len as usize]),
@@ -488,25 +483,48 @@ impl WindowInfo {
         }
     }
 
+    /// Titles and shell classes considered by both admission and placement preview.
+    pub fn has_tileable_identity(&self) -> bool {
+        if self.title.trim().is_empty() {
+            return false;
+        }
+        // Skip known shell/system window classes.
+        //
+        // ApplicationFrameWindow is deliberately NOT in this list — in Win 11
+        // most modern apps (including File Explorer itself) run inside that
+        // wrapper, and skipping it makes wiri unable to tile any of them.  The
+        // inner Windows.UI.Core.CoreWindow is still skipped below (correct
+        // granularity — ApplicationFrameWindow is the OUTER top-level we want).
+        const SKIP_CLASSES: &[&str] = &[
+            "Shell_TrayWnd",                               // Taskbar
+            "Shell_SecondaryTrayWnd",                      // Secondary taskbar
+            "Progman",                                     // Desktop
+            "WorkerW",                                     // Desktop worker
+            "Windows.UI.Core.CoreWindow", // UWP shell (inner child of ApplicationFrameWindow)
+            "DV2ControlHost",             // Start menu
+            "NotifyIconOverflowWindow",   // Tray overflow
+            "ToolbarWindow32",            // Toolbars
+            "TaskManagerWindow",          // Task manager
+            "SysListView32",              // List views (desktop icons)
+            "DesktopUserPicture",         // Lock screen
+            "InputIndicator",             // Input indicator
+            "Microsoft.UI.Content.DesktopChildSiteBridge", // WinUI
+            "WireGuard UI - Manage Tunnels", // WireGuard (stubborn, refuses SetWindowPos)
+        ];
+        !SKIP_CLASSES
+            .iter()
+            .any(|class| self.class_name.contains(class))
+    }
+
     pub fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
 
     pub fn refresh_bounds(&mut self) {
-        let mut rect = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd(), &mut rect);
-        }
-        if let Some(true_bounds) = self.get_dwm_bounds() {
-            self.bounds = true_bounds;
-        } else {
-            self.bounds = Rect::new(
-                rect.left,
-                rect.top,
-                (rect.right - rect.left) as u32,
-                (rect.bottom - rect.top) as u32,
-            );
-        }
+        self.bounds = self
+            .get_dwm_bounds()
+            .or_else(|| crate::window::get_window_bounds(self.hwnd()))
+            .unwrap_or_default();
     }
 
     pub fn get_dwm_bounds(&self) -> Option<Rect> {
@@ -635,6 +653,7 @@ pub struct Backend {
     /// Tracks HWNDs whose position we just set ourselves so that the
     /// EVENT_OBJECT_LOCATIONCHANGE hook can skip the self-triggered event.
     self_applied: Arc<RwLock<HashMap<isize, std::time::Instant>>>,
+    display_change_deadline: Arc<parking_lot::Mutex<Option<Instant>>>,
 }
 
 impl Backend {
@@ -650,6 +669,7 @@ impl Backend {
             winevent_hook: None,
             cbt_hook: None,
             self_applied: Arc::new(RwLock::new(HashMap::new())),
+            display_change_deadline: Arc::new(parking_lot::Mutex::new(None)),
         };
 
         // Enumerate existing monitors
@@ -758,6 +778,7 @@ impl Backend {
             monitors: self.monitors.clone(),
             running: self.running.clone(),
             self_applied: self.self_applied.clone(),
+            display_change_deadline: self.display_change_deadline.clone(),
         }
     }
 
@@ -789,6 +810,7 @@ pub struct BackendHandle {
     /// Self-applied position tracker: hwnd → time of last wiri-issued SetWindowPos.
     /// Shared with the WinEvent hook thread to suppress spurious LOCATIONCHANGE events.
     self_applied: Arc<RwLock<HashMap<isize, std::time::Instant>>>,
+    display_change_deadline: Arc<parking_lot::Mutex<Option<Instant>>>,
 }
 
 impl BackendHandle {
@@ -806,6 +828,7 @@ impl BackendHandle {
             monitors: Arc::new(RwLock::new(HashMap::new())),
             running: Arc::new(parking_lot::Mutex::new(false)),
             self_applied: Arc::new(RwLock::new(HashMap::new())),
+            display_change_deadline: Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 
@@ -1089,8 +1112,25 @@ impl BackendHandle {
     }
 
     pub fn send_event(&self, event: BackendEvent) {
+        if matches!(event, BackendEvent::DisplaysChanged) {
+            *self.display_change_deadline.lock() =
+                Some(Instant::now() + DISPLAY_CHANGE_QUIET_PERIOD);
+        }
         if let Err(_) = self.event_tx.send(event) {
             debug!("send_event: channel closed (receiver dropped)");
+        }
+    }
+
+    /// Native geometry remains provisional until the display-change layout has been applied.
+    pub fn display_change_deadline(&self) -> Option<Instant> {
+        *self.display_change_deadline.lock()
+    }
+
+    pub fn finish_display_change(&self, applied_deadline: Instant) {
+        let mut deadline = self.display_change_deadline.lock();
+        // A notification that arrived during the layout pass still needs its own refresh.
+        if *deadline == Some(applied_deadline) {
+            *deadline = None;
         }
     }
 
@@ -1316,9 +1356,21 @@ impl BackendHandle {
     /// contain four zeros and must replace an older constrained answer.
     /// Call outside engine locks: WM_GETMINMAXINFO runs on the app's UI thread.
     pub fn native_bounds(&self, hwnd: isize) -> Option<NativeBoundsSample> {
+        self.native_bounds_with_timeout(hwnd, MIN_TRACK_QUERY_TIMEOUT_MS)
+    }
+
+    pub(crate) fn preview_native_bounds(&self, hwnd: isize) -> Option<NativeBoundsSample> {
+        self.native_bounds_with_timeout(hwnd, 12)
+    }
+
+    fn native_bounds_with_timeout(
+        &self,
+        hwnd: isize,
+        timeout_ms: u32,
+    ) -> Option<NativeBoundsSample> {
         let context = self.native_bounds_context(hwnd)?;
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
-        let raw = query_track_bounds(hwnd_win)?;
+        let raw = query_track_bounds(hwnd_win, timeout_ms)?;
         refresh_native_bounds_sample(
             hwnd,
             [
@@ -2261,6 +2313,13 @@ fn fresh_shadow_margins(hwnd: HWND) -> Option<[i32; 4]> {
     shadow_margins_from(&frame, &visible)
 }
 
+/// Convert the layout's visible frame to the raw rectangle the client passes to
+/// SetWindowPos. Avoid both guessing hidden-frame margins and populating the
+/// live placement cache from a window we haven't admitted.
+pub(crate) fn preview_outer_rect(hwnd: HWND, rect: Rect) -> Option<Rect> {
+    fresh_shadow_margins(hwnd).map(|margins| apply_shadow_margins(rect, margins))
+}
+
 /// How long to wait for a window to answer `WM_GETMINMAXINFO` (a window that has just been
 /// created may be busy for a moment).
 const MIN_TRACK_QUERY_TIMEOUT_MS: u32 = 120;
@@ -2270,10 +2329,13 @@ const MIN_TRACK_QUERY_TIMEOUT_MS: u32 = 120;
 /// (`SMTO_ABORTIFHUNG` returns at once), it belongs to a process wiri may not send messages
 /// to, or it is too busy to answer within the timeout.
 fn query_min_track_width(hwnd: HWND) -> Option<i32> {
-    query_track_bounds(hwnd).map(|info| info.ptMinTrackSize.x)
+    query_track_bounds(hwnd, MIN_TRACK_QUERY_TIMEOUT_MS).map(|info| info.ptMinTrackSize.x)
 }
 
-fn query_track_bounds(hwnd: HWND) -> Option<windows::Win32::UI::WindowsAndMessaging::MINMAXINFO> {
+fn query_track_bounds(
+    hwnd: HWND,
+    timeout_ms: u32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::MINMAXINFO> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, MINMAXINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETMINMAXINFO,
@@ -2298,7 +2360,7 @@ fn query_track_bounds(hwnd: HWND) -> Option<windows::Win32::UI::WindowsAndMessag
             WPARAM(0),
             LPARAM(&mut info as *mut MINMAXINFO as isize),
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            MIN_TRACK_QUERY_TIMEOUT_MS,
+            timeout_ms,
             Some(&mut result),
         );
         if answered.0 == 0 {

@@ -64,6 +64,7 @@ mod interactive;
 mod motion;
 mod named_config;
 mod native_bounds;
+mod placement_preview;
 pub use native_bounds::NativeBoundsQuery;
 mod native_clip;
 mod native_move;
@@ -1791,6 +1792,7 @@ impl TilingEngine {
         let mut focus_before = self.focus_before(rule_output);
         // A window Windows itself made the foreground window is wiri's valid activation token.
         focus_before.given_foreground = backend.foreground_window() == hwnd;
+        crate::input::rule_scroll::update(window_id, rules.policy.scroll_factor);
         self.remember_open_rules(window_id, rule_output, rule_workspace, &window, &rules);
 
         if rules.float {
@@ -1837,19 +1839,7 @@ impl TilingEngine {
 
                 // The width of the column: what the rules ask for, else the destination
                 // workspace's configured fixed width.
-                let cfg = rule_workspace.map_or_else(
-                    || self.active_workspace_config(output_id),
-                    |workspace| self.effective_config_for_workspace(output_id, workspace),
-                );
-                let width_hint = self
-                    .open_column_width(output_id, rule_workspace, &window, &rules)
-                    .or_else(|| {
-                        if cfg.column_width_mode == ColumnWidthMode::Fixed {
-                            Some(cfg.column_width)
-                        } else {
-                            None
-                        }
-                    });
+                let width_hint = self.new_tile_width(output_id, rule_workspace, &window, &rules);
                 if self.place_new_tile(window_id, output_id, rule_workspace, width_hint) {
                     self.tiled_windows.insert(window_id, window);
                 }
@@ -2080,6 +2070,23 @@ impl TilingEngine {
         // no focus for it, fullscreen.
         self.mark_window_opening(window_id, at_startup);
         self.act_on_open_rules(window_id, &rules, focus_before, at_startup, backend);
+    }
+
+    /// Finish the native lifecycle for this HWND. A tile removal already updates
+    /// its output, and a floating window only needs its own output refreshed.
+    pub fn handle_window_destroyed(
+        &mut self,
+        window_id: WindowId,
+        backend: &BackendHandle,
+    ) -> bool {
+        let managed = self.tiled_windows.contains_key(&window_id);
+        let float_output = self.float_location(window_id).map(|(output, _)| output);
+        self.window_destroyed_transition(window_id);
+        self.remove_window(window_id, backend);
+        if let Some(output) = float_output {
+            self.apply_layout_for_monitor(output, backend);
+        }
+        managed
     }
 
     pub fn remove_window(&mut self, window_id: WindowId, backend: &BackendHandle) {
@@ -3211,9 +3218,7 @@ impl TilingEngine {
             // the real windows while overview is active.
             if use_thumbnail_overview {
                 if let Some(sink) = &self.thumbnail_overview {
-                    // The workspace crop is part of the geometry: a thumbnail that
-                    // runs past its workspace edge is cut there, not drawn into the
-                    // backdrop margin (niri crops inside `render_workspaces`).
+                    // Keep previews inside their own row as the camera pans.
                     let clip = overview_clips.get(&window_id).copied();
                     sink.update_thumbnail_clipped(window_id, rect, clip);
                 }
@@ -4111,21 +4116,21 @@ impl TilingEngine {
     ) -> Vec<(WindowId, Rect)> {
         let mut positions = Vec::new();
         let num_columns = workspace.columns.len();
-        if num_columns == 0 {
+        let work_w = work_rect.size.w as i32;
+        if num_columns == 0 || work_w <= 0 {
             return positions;
         }
 
-        let gap = cfg.column_gap;
-        let work_w = work_rect.size.w as i32;
         let work_h = work_rect.size.h as i32;
+        // Leave one pixel for each side when both can fit.
+        let gap = cfg.column_gap.clamp(0, (work_w - 2).max(0));
 
         // Main column: left half (or full width when there is only one column).
         let main_w = if num_columns == 1 {
             work_w
         } else {
-            (work_w - gap) / 2
+            ((work_w - gap) / 2).max(1)
         };
-        let stack_x = work_rect.loc.x + main_w + gap;
         let stack_w = (work_w - main_w - gap).max(0);
 
         // --- Main column (index 0) ---
@@ -4153,6 +4158,7 @@ impl TilingEngine {
 
         // --- Stack columns (indices 1..) ---
         // Each column gets an equal vertical slice of the right half.
+        let stack_x = work_rect.loc.x + main_w + gap;
         let stack_cols = num_columns - 1;
         let window_gap = cfg.window_gap;
         let total_col_gap = window_gap * (stack_cols as i32 - 1).max(0);
@@ -7406,6 +7412,16 @@ impl TilingEngine {
         !self.applied_state.is_empty()
     }
 
+    pub fn reapply_after_display_change(&mut self, backend: &BackendHandle) {
+        // Windows can move a tile even when the final work area matches the
+        // previous one. Invalidate positions so the layout writes them again.
+        for state in self.applied_state.values_mut() {
+            state.rect = AppliedState::unset().rect;
+        }
+        self.invalidate_all_native_bounds();
+        self.apply_all(backend);
+    }
+
     /// Re-apply layout to all monitors. Also syncs the urgent-window set from
     /// the WinEvent-driven registry in `backend::hooks` so window rules with
     /// `is-urgent` matchers see the freshest state on every pass.
@@ -8364,8 +8380,7 @@ impl TilingEngine {
 
     /// Resize the focused column by a percentage of the work-area width.
     /// `delta_percent` is in the range -100..=100; positive grows, negative
-    /// shrinks. Width is clamped to 10%..=95% of the work area so a column
-    /// never collapses to nothing or covers the whole screen permanently.
+    /// shrinks. An empty work area leaves the current width intact.
     pub fn resize_focused_column_by_percent(
         &mut self,
         delta_percent: i32,
@@ -8381,15 +8396,18 @@ impl TilingEngine {
             };
             let cfg = self.active_workspace_config(focused_output);
             let vw = Self::view_width_for_monitor(monitor, cfg);
+            if vw == 0 {
+                return;
+            }
             let dw = monitor
                 .workspace()
                 .map(|w| Self::workspace_default_width(w, vw, cfg))
                 .unwrap_or_else(|| Self::effective_column_width(1, vw, cfg));
             (vw, dw)
         };
-        // 10% .. 95% of view_width, but never smaller than 50 px.
-        let min_w = ((view_width as f32) * 0.10).round().max(50.0) as i32;
+        // Keep the 50 px minimum where it fits within the 95% cap.
         let max_w = ((view_width as f32) * 0.95).round() as i32;
+        let min_w = (((view_width as f32) * 0.10).round().max(50.0) as i32).min(max_w);
         let delta_px = ((view_width as f32) * (delta_percent as f32) / 100.0).round() as i32;
 
         if let Some(monitor) = self.monitors.get_mut(&focused_output) {
@@ -8397,8 +8415,9 @@ impl TilingEngine {
                 if let Some(workspace) = monitor.workspace_mut() {
                     if let Some(column) = workspace.columns.get_mut(focus_col) {
                         let current = column.resolved_width(default_col_w);
-                        let new_w = (current + delta_px).clamp(min_w, max_w) as u32;
+                        let new_w = current.saturating_add(delta_px).clamp(min_w, max_w) as u32;
                         column.set_width(Some(new_w));
+                        self.reveal_focused_column(focused_output);
                     }
                 }
             }
@@ -9139,6 +9158,23 @@ mod tests {
         assert_eq!(engine.tiled_windows().len(), 1);
         engine.remove_window(WindowId::new(100), &BackendHandle::default_for_test());
         assert_eq!(engine.tiled_windows().len(), 0);
+    }
+
+    #[test]
+    fn destroying_an_unmanaged_window_does_not_apply_layout() {
+        let mut engine = make_engine();
+        let backend = BackendHandle::default_for_test();
+        engine.add_window(make_window(100, 0, 0), &backend);
+        let output = engine.focused_output().unwrap();
+        engine.last_noted_workspace = None;
+
+        assert!(!engine.handle_window_destroyed(WindowId::new(200), &backend));
+        assert_eq!(engine.last_noted_workspace, None);
+        assert_eq!(column_windows(&engine, output), vec![vec![100]]);
+
+        assert!(engine.handle_window_destroyed(WindowId::new(100), &backend));
+        assert_eq!(engine.last_noted_workspace, Some(0));
+        assert!(column_windows(&engine, output).is_empty());
     }
 
     #[test]
@@ -14654,6 +14690,62 @@ mod tests {
     }
 
     #[test]
+    fn narrow_work_area_percent_resize_handles_small_and_empty_views() {
+        let backend = BackendHandle::default_for_test();
+        let mut engine = make_engine_fixed_1920();
+        engine.add_window(make_window(100, 0, 0), &backend);
+        focus_window(&mut engine, 100);
+
+        assert!(engine.set_runtime_reservation("right", 1880));
+        engine.resize_focused_column_by_percent(-5, &backend);
+        assert_eq!(column_width_of(&engine, 0), Some(38));
+
+        assert!(engine.set_runtime_reservation("right", 1919));
+        engine.resize_focused_column_by_percent(5, &backend);
+        assert_eq!(column_width_of(&engine, 0), Some(1));
+
+        assert!(engine.set_runtime_reservation("right", 0));
+        engine.resize_focused_column_by_percent(5, &backend);
+        let width = column_width_of(&engine, 0);
+        assert!(width.unwrap() > 50);
+
+        assert!(engine.set_runtime_reservation("left", i32::MAX));
+        assert!(engine.set_runtime_reservation("right", i32::MAX));
+        engine.resize_focused_column_by_percent(5, &backend);
+        engine.resize_focused_column_by_percent(-5, &backend);
+        assert_eq!(column_width_of(&engine, 0), width);
+    }
+
+    #[test]
+    fn narrow_work_area_percent_resize_keeps_rightmost_column_in_view() {
+        let backend = BackendHandle::default_for_test();
+        let mut engine = engine_with_columns_16(&[100, 101, 102, 103]);
+        focus_window(&mut engine, 103);
+        let output = engine.focused_output().unwrap();
+        engine.reveal_focused_column(output);
+
+        let focused_right = |engine: &TilingEngine| {
+            let monitor = engine.monitors().get(&output).unwrap();
+            let cfg = engine.active_workspace_config(output);
+            let work = TilingEngine::tiling_work_rect(monitor, cfg);
+            let positions = engine.calculate_positions(monitor.workspace().unwrap(), work, cfg);
+            let (_, window) = positions
+                .into_iter()
+                .find(|(id, _)| *id == WindowId::new(103))
+                .unwrap();
+            (window.right(), work.right())
+        };
+        let (right_before, edge) = focused_right(&engine);
+        assert_eq!(right_before, edge);
+        engine.resize_focused_column_by_percent(5, &backend);
+        let (right_after, edge) = focused_right(&engine);
+        assert_eq!(right_after, edge);
+        engine.resize_focused_column_by_percent(-5, &backend);
+        let (right_after, edge) = focused_right(&engine);
+        assert_eq!(right_after, edge);
+    }
+
+    #[test]
     fn test_resize_focused_tile_height_single_tile_noop() {
         let mut engine = make_engine_fixed_1920();
         engine.add_window(make_window(100, 0, 0), &BackendHandle::default_for_test());
@@ -15772,6 +15864,36 @@ mod tests {
         assert_eq!(r2.size.h, 540, "each stack slot = half the height");
         assert_eq!(r3.size.h, 540, "each stack slot = half the height");
         assert!(r3.loc.y > r2.loc.y, "second stack col is below the first");
+    }
+
+    #[test]
+    fn narrow_work_area_bstack_caps_the_gap_and_uses_only_available_pixels() {
+        use crate::layout::workspace::WorkspaceLayout;
+        use crate::layout::Workspace;
+        let cfg = LayoutConfig {
+            column_gap: 16,
+            ..LayoutConfig::default()
+        };
+        let mut workspace = Workspace::with_layout(WorkspaceLayout::BStack);
+        workspace.add_window_to_new_column(WindowId::new(1));
+        workspace.add_window_to_new_column(WindowId::new(2));
+        let engine = TilingEngine::new(cfg.clone());
+
+        for (width, expected) in [(0, vec![]), (1, vec![1]), (2, vec![1, 1]), (5, vec![1, 1])] {
+            let work = Rect::new(120, 0, width, 100);
+            let positions = engine.calculate_positions_bstack(&workspace, work, &cfg);
+            assert_eq!(
+                positions
+                    .iter()
+                    .map(|(_, rect)| rect.size.w)
+                    .collect::<Vec<_>>(),
+                expected,
+                "work area width {width}",
+            );
+            for (_, rect) in positions {
+                assert!(rect.loc.x >= work.loc.x && rect.right() <= work.right());
+            }
+        }
     }
 
     #[test]

@@ -129,16 +129,37 @@ public static class LanePangoNative {
     # Ink = pixels clearly brighter than the sheet background (0x201c1c); the value is the
     # count inside the box, so a bold run (thicker strokes) has more of it than the same
     # words in regular weight.
+    # Ink inside the box: pixels that stand out from the card behind the word.  The guide
+    # follows the Windows appearance, so the text is light on a dark card or dark on a
+    # light one; the card colour is the median of a ring just outside the box.
     function MPInk($bitmap, $word) {
         $ink = 0
         $left = [int][Math]::Floor($word.x); $top = [int][Math]::Floor($word.y)
         $right = [int][Math]::Ceiling($word.x + $word.w); $bottom = [int][Math]::Ceiling($word.y + $word.h)
         $left = [Math]::Max($left, 0); $top = [Math]::Max($top, 0)
         $right = [Math]::Min($right, $bitmap.Width - 1); $bottom = [Math]::Min($bottom, $bitmap.Height - 1)
+        $ring = New-Object System.Collections.Generic.List[int]
+        foreach ($y in @(($top - 3), ($bottom + 3))) {
+            if ($y -lt 0 -or $y -ge $bitmap.Height) { continue }
+            for ($x = $left; $x -le $right; $x++) {
+                $c = $bitmap.GetPixel($x, $y); $ring.Add($c.R + $c.G + $c.B)
+            }
+        }
+        foreach ($x in @(($left - 3), ($right + 3))) {
+            if ($x -lt 0 -or $x -ge $bitmap.Width) { continue }
+            for ($y = $top; $y -le $bottom; $y++) {
+                $c = $bitmap.GetPixel($x, $y); $ring.Add($c.R + $c.G + $c.B)
+            }
+        }
+        $card = 84
+        if ($ring.Count -gt 0) {
+            $sorted = @($ring | Sort-Object)
+            $card = $sorted[[int][Math]::Floor($sorted.Count / 2)]
+        }
         for ($y = $top; $y -le $bottom; $y++) {
             for ($x = $left; $x -le $right; $x++) {
                 $c = $bitmap.GetPixel($x, $y)
-                if (($c.R + $c.G + $c.B) -gt 288) { $ink++ }
+                if ([Math]::Abs(($c.R + $c.G + $c.B) - $card) -gt 288) { $ink++ }
             }
         }
         return $ink

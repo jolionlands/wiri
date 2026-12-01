@@ -2,6 +2,7 @@
 pub mod action;
 mod clipboard;
 mod encode;
+pub(crate) use encode::ComScope;
 mod gdi;
 pub mod interactive;
 pub mod path;
