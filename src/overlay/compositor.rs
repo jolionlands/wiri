@@ -47,6 +47,8 @@ pub struct Scene {
     pub id: u64,
     pub effect: Effect,
     pub tiles: Vec<Tile>,
+    /// `depth { motion }`: windows sink back (smaller, dimmer) while a workspace slides.
+    pub depth: bool,
 }
 
 pub fn start(scene: Scene) -> bool {
@@ -124,6 +126,30 @@ pub(super) fn geometry(effect: Effect, from: Rect, to: Rect, p: f64) -> (Rect, u
     )
 }
 
+/// How far windows sink at the middle of a workspace slide with `depth { motion }`: the
+/// share they shrink by (toward the monitor centre) and the share of opacity they lose.
+const SINK_SCALE: f64 = 0.12;
+const SINK_FADE: f64 = 0.28;
+
+/// Depth while a workspace slides: the tile sinks back toward the centre of `clip` (its
+/// monitor) and dims, deepest halfway through, and comes forward again as it lands.
+/// Exactly flat at the start and the end.
+pub(super) fn sink_back(dst: Rect, alpha: u8, clip: Rect, p: f64) -> (Rect, u8) {
+    let depth = (std::f64::consts::PI * p.clamp(0.0, 1.0)).sin();
+    if depth <= 0.0 {
+        return (dst, alpha);
+    }
+    let s = 1.0 - SINK_SCALE * depth;
+    let cx = clip.loc.x as f64 + clip.size.w as f64 / 2.0;
+    let cy = clip.loc.y as f64 + clip.size.h as f64 / 2.0;
+    let x = cx + (dst.loc.x as f64 - cx) * s;
+    let y = cy + (dst.loc.y as f64 - cy) * s;
+    let w = (dst.size.w as f64 * s).round().max(1.0) as u32;
+    let h = (dst.size.h as f64 * s).round().max(1.0) as u32;
+    let a = (alpha as f64 * (1.0 - SINK_FADE * depth)).round().clamp(0.0, 255.0) as u8;
+    (Rect::new(x.round() as i32, y.round() as i32, w, h), a)
+}
+
 /// Clip destination and crop source proportionally, rather than squashing at an output edge.
 pub(super) fn crop(dst: Rect, clip: Rect, width: u32, height: u32) -> Option<(Rect, Rect)> {
     if dst.size.w == 0 || dst.size.h == 0 || width == 0 || height == 0 {
@@ -180,6 +206,25 @@ mod tests {
         assert!(crop(a, Rect::new(0, 0, 1, 1), 400, 600).is_none());
         assert!(crop(a, b, 0, 600).is_none());
     }
+    #[test]
+    fn a_sliding_workspace_sinks_back_halfway_and_lands_flat() {
+        let clip = Rect::new(0, 0, 1366, 768);
+        let tile = Rect::new(100, 300, 400, 600);
+        assert_eq!(sink_back(tile, 255, clip, 0.0), (tile, 255));
+        assert_eq!(sink_back(tile, 255, clip, 1.0).1, 255);
+        assert_eq!(sink_back(tile, 255, clip, 1.0).0, tile);
+        let (mid, alpha) = sink_back(tile, 255, clip, 0.5);
+        assert_eq!(mid.size.w, (400.0 * (1.0 - SINK_SCALE)).round() as u32);
+        assert_eq!(alpha, (255.0 * (1.0 - SINK_FADE)).round() as u8);
+        // Toward the monitor centre (683, 384): left of centre moves right.
+        assert!(mid.loc.x > tile.loc.x && mid.loc.y > tile.loc.y);
+        // A quarter of the way it has sunk less than halfway.
+        let (quarter, qa) = sink_back(tile, 255, clip, 0.25);
+        assert!(quarter.size.w > mid.size.w && qa > alpha);
+        // Overshooting springs stay valid.
+        assert_eq!(sink_back(tile, 255, clip, 1.2), (tile, 255));
+    }
+
     #[test]
     fn compositor_uses_configured_timeline_and_stops() {
         let kind = AnimationKind::Easing {
