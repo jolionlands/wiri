@@ -961,7 +961,10 @@ pub fn pointer_section(config: &crate::config::Config) -> Option<Section> {
             &mut rows,
             gesture("Workspace up / down", vec!["3 fingers"], &["↑", "↓"]),
         );
-        add(&mut rows, gesture("Overview", vec!["4 fingers"], &["↑", "↓"]));
+        add(
+            &mut rows,
+            gesture("Overview", vec!["4 fingers"], &["↑", "↓"]),
+        );
     }
     // Mod+middle-drag always moves the view (niri's interactive view move).
     rows.push(gesture(
@@ -1053,7 +1056,10 @@ mod tests {
                 .find(|r| r.label == label)
                 .unwrap_or_else(|| panic!("no row {label}: {:?}", section.rows))
         };
-        assert_eq!(row("Workspace up / down").keys_text(), "Mod+Wheel ↑ / Wheel ↓  or  3 fingers+↑ / ↓");
+        assert_eq!(
+            row("Workspace up / down").keys_text(),
+            "Mod+Wheel ↑ / Wheel ↓  or  3 fingers+↑ / ↓"
+        );
         assert!(row("Focus left / right").keys_text().contains("Wheel ←"));
         assert_eq!(row("Scroll the view").keys_text(), "3 fingers+← / →");
         assert_eq!(row("Overview").keys_text(), "4 fingers+↑ / ↓");

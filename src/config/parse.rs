@@ -147,8 +147,7 @@ mod tests {
             // A key, or a pointer trigger (WheelScrollDown, MouseMiddle, ...).
             let trigger = bind.key.rsplit('+').next().unwrap_or(&bind.key);
             assert!(
-                bind.vk_code().is_some()
-                    || crate::input::pointer::parse_trigger(trigger).is_some(),
+                bind.vk_code().is_some() || crate::input::pointer::parse_trigger(trigger).is_some(),
                 "{}: unknown key '{}' in bind '{} {:?}'",
                 label,
                 bind.key,

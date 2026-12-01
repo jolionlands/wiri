@@ -46,7 +46,12 @@ pub fn page_index(name: &str) -> Option<u8> {
     Some(match name.as_str() {
         "home" | "status" => PAGE_HOME,
         "layout" | "appearance" | "look" => PAGE_LAYOUT,
-        "shortcuts" | "keys" | "keyboard" | "input" | "input-and-shortcuts" | "bindings"
+        "shortcuts"
+        | "keys"
+        | "keyboard"
+        | "input"
+        | "input-and-shortcuts"
+        | "bindings"
         | "gestures" => PAGE_SHORTCUTS,
         "applications" | "apps" | "rules" | "window-rules" => PAGE_APPLICATIONS,
         "displays" | "workspaces" | "monitors" | "outputs" | "displays-and-workspaces" => {
@@ -123,7 +128,10 @@ mod tests {
         for index in 0..6u8 {
             assert_eq!(page_index(page_name(index)), Some(index));
         }
-        assert_eq!(page_index("Input & shortcuts".replace(" & ", " and ").as_str()), Some(2));
+        assert_eq!(
+            page_index("Input & shortcuts".replace(" & ", " and ").as_str()),
+            Some(2)
+        );
         assert_eq!(page_index("Window_Rules"), Some(PAGE_APPLICATIONS));
         assert_eq!(page_index("gestures"), Some(PAGE_SHORTCUTS));
         assert_eq!(page_index("nowhere"), None);

@@ -3846,7 +3846,8 @@ mod tests {
     fn depth_reads_as_a_block_or_a_flag_and_stays_off_by_default() {
         assert!(!clean("").layout.effects.depth.on);
         let d = clean("layout { depth { lift 1.5; light-edge false; overview false; } }")
-            .layout.effects
+            .layout
+            .effects
             .depth;
         assert!(d.on && d.motion && !d.light_edge && !d.overview);
         assert_eq!(d.lift, 1.5);

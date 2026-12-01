@@ -785,7 +785,11 @@ mod win {
                 let _ = SetTextColor(dc, COLORREF(0x00df_d8d0));
                 for ws in &context.workspaces {
                     let r = local(ws.rect, self.bounds);
-                    fill(dc, r, super::blend_colorref(WORKSPACE, BACKDROP, ws.opacity));
+                    fill(
+                        dc,
+                        r,
+                        super::blend_colorref(WORKSPACE, BACKDROP, ws.opacity),
+                    );
                     ring(dc, r, if ws.active { HOVER } else { BACKDROP }, 1);
                     let caption =
                         workspace_caption(r, previous_bottom, metrics.tmHeight.max(1) as u32);

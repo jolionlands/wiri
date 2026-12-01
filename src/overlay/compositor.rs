@@ -146,7 +146,9 @@ pub(super) fn sink_back(dst: Rect, alpha: u8, clip: Rect, p: f64) -> (Rect, u8) 
     let y = cy + (dst.loc.y as f64 - cy) * s;
     let w = (dst.size.w as f64 * s).round().max(1.0) as u32;
     let h = (dst.size.h as f64 * s).round().max(1.0) as u32;
-    let a = (alpha as f64 * (1.0 - SINK_FADE * depth)).round().clamp(0.0, 255.0) as u8;
+    let a = (alpha as f64 * (1.0 - SINK_FADE * depth))
+        .round()
+        .clamp(0.0, 255.0) as u8;
     (Rect::new(x.round() as i32, y.round() as i32, w, h), a)
 }
 

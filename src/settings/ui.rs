@@ -139,7 +139,11 @@ const GROUPS: &[(usize, &str, &[&str])] = &[
         "Mouse",
         &["focus_follows_mouse", "focus_delay_ms", "warp_on_focus"],
     ),
-    (2, "Touchpad and gestures", &["touchpad_gestures", "hot_corner"]),
+    (
+        2,
+        "Touchpad and gestures",
+        &["touchpad_gestures", "hot_corner"],
+    ),
     (
         4,
         "Workspaces",
