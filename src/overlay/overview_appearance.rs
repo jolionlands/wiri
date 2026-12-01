@@ -3,17 +3,25 @@ use crate::config::overview_config::OverviewConfig;
 use crate::overlay::decor::paint::{draw_shadow, RRect, Rgba, Surface};
 use crate::utils::Rect;
 
-/// The host is opaque (foreign DWM thumbnails require a non-layered destination).
-/// Alpha colours composite against black, then workspace shadows composite over that.
+pub(super) fn backdrop_pixel(rgba: [u8; 4]) -> u32 {
+    let [r, g, b, a] = rgba.map(u32::from);
+    0xff00_0000 | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
+}
+
+/// The host is opaque for DWM thumbnails. Workspace shadows are painted over
+/// an already composited wallpaper or solid backdrop.
 pub(super) fn background(
     bounds: Rect,
     workspaces: impl IntoIterator<Item = Rect>,
     style: OverviewConfig,
     zoom: f64,
+    wallpaper: Option<&[u32]>,
 ) -> Vec<u32> {
-    let [r, g, b, a] = style.backdrop_color.map(u32::from);
-    let base = 0xff00_0000 | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
-    let mut pixels = vec![base; bounds.size.w as usize * bounds.size.h as usize];
+    let len = bounds.size.w as usize * bounds.size.h as usize;
+    let mut pixels = match wallpaper {
+        Some(pixels) if pixels.len() == len => pixels.to_vec(),
+        _ => vec![backdrop_pixel(style.backdrop_color); len],
+    };
     let shadow = style.workspace_shadow;
     if shadow.off || shadow.color[3] == 0 {
         return pixels;
@@ -85,7 +93,8 @@ mod tests {
                 Rect::new(-10, -20, 40, 40),
                 [Rect::new(0, 0, 10, 10)],
                 style,
-                0.5
+                0.5,
+                None
             ),
             vec![0xff14_283c; 1600]
         );
@@ -100,10 +109,10 @@ mod tests {
         };
         style.workspace_shadow.color = [0, 0, 0, 255];
         style.workspace_shadow.offset_y = 8.0;
-        let a = background(bounds, [tile], style, 0.5);
+        let a = background(bounds, [tile], style, 0.5, None);
         style.workspace_shadow.spread = -8.0;
         style.workspace_shadow.softness = 0.0;
-        let b = background(bounds, [tile], style, 0.5);
+        let b = background(bounds, [tile], style, 0.5, None);
         assert_ne!(a, b);
         assert!(a.iter().any(|p| *p != 0xffff_ffff));
         assert!(

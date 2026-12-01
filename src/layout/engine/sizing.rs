@@ -1105,6 +1105,12 @@ impl TilingEngine {
         {
             return;
         }
+        if backend.display_change_deadline().is_some()
+            && !zoomed
+            && !self.unzoom_pending.contains_key(&window_id)
+        {
+            return;
+        }
         let Some((output, _, _)) = self.locate_window(window_id) else {
             return;
         };
@@ -1191,7 +1197,10 @@ impl TilingEngine {
         let covers = self.monitors.get(&output).map_or(false, |m| {
             crate::backend::hooks::covers_monitor(frame, m.bounds)
         });
-        if covers && !self.effective_fullscreen(window_id) {
+        if covers
+            && backend.display_change_deadline().is_none()
+            && !self.effective_fullscreen(window_id)
+        {
             self.set_fullscreen(window_id, true, true, backend);
         }
     }
@@ -2019,6 +2028,20 @@ mod tests {
         assert!(engine.is_floating(one));
         assert!(!engine.is_fullscreen(one));
         assert!(!engine.is_maximized_to_edges(one));
+    }
+
+    #[test]
+    fn display_changes_do_not_turn_a_normal_tile_into_a_fullscreen_window() {
+        let mut engine = with_three_windows();
+        let backend = be();
+        let window = WindowId::new(2);
+        backend.send_event(crate::backend::BackendEvent::DisplaysChanged);
+        engine.window_size_class_changed(window, false, true, &backend);
+        assert!(!engine.is_fullscreen(window));
+
+        backend.finish_display_change(backend.display_change_deadline().unwrap());
+        engine.window_size_class_changed(window, false, true, &backend);
+        assert!(engine.is_fullscreen(window));
     }
 
     #[test]

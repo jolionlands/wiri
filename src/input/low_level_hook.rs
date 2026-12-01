@@ -490,13 +490,18 @@ unsafe extern "system" fn keyboard_hook_callback(
             .event(vk, pressed, keyboard.modifiers(), now, false);
         return LRESULT(1);
     }
+    let settings = crate::window::foreground_is_settings();
     let recent_was_active = crate::input::recent::is_active();
-    let recent_consumed = crate::input::recent::key_event(
-        vk,
-        pressed,
-        !pressed,
-        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize,
-    );
+    let recent_consumed = if settings && !recent_was_active {
+        crate::input::recent::consumed_key_event(vk, pressed, !pressed)
+    } else {
+        crate::input::recent::key_event(
+            vk,
+            pressed,
+            !pressed,
+            windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize,
+        )
+    };
     if recent_was_active || crate::input::recent::is_active() || recent_consumed {
         let mut keyboard = crate::input::keyboard::ENGINE.lock();
         let captured = keyboard.modal_event(vk, pressed);
@@ -511,12 +516,13 @@ unsafe extern "system" fn keyboard_hook_callback(
     }
     let mut decision = crate::input::keyboard::ENGINE
         .lock()
-        .event_at(vk, pressed, now, kb.time);
+        .event_for_surface(vk, pressed, now, kb.time, settings);
     let mods = crate::input::keyboard::ENGINE.lock().modifiers();
-    let double_alt = DOUBLE_ALT
-        .lock()
-        .event(vk, pressed, mods, now, !decision.consume);
-    if double_alt.consume {
+    let double_alt =
+        DOUBLE_ALT
+            .lock()
+            .event(vk, pressed, mods, now, !settings && !decision.consume);
+    if !settings && double_alt.consume {
         decision = double_alt;
     }
     if decision.mask_menu {
@@ -530,7 +536,7 @@ unsafe extern "system" fn keyboard_hook_callback(
         }
     }
     // Escape remains available to applications, but also exits the manager's modes.
-    if pressed && vk == VK_ESCAPE && !decision.consume {
+    if !settings && pressed && vk == VK_ESCAPE && !decision.consume {
         crate::input::dispatch::send(crate::input::Action::OverviewExit);
     }
     if decision.consume {

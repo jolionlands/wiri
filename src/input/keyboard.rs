@@ -128,8 +128,10 @@ pub struct KeyboardEngine {
     bindings: HashMap<(u32, u32), Binding>,
     down: [bool; 256],
     // Snapshot on the first down: release binds don't depend on modifiers still held.
-    captured: HashMap<u32, ((u32, u32), Binding)>,
+    // Overview bindings have no configuration key.
+    captured: HashMap<u32, (Option<(u32, u32)>, Binding)>,
     inhibited: bool,
+    overview_open: bool,
     /// niri's Latin-key fallback, consulted only when the observed key names no bind.
     latin: Option<std::sync::Arc<dyn super::keylayout::LatinFallback>>,
     /// wiri `unified-grid`: the vertical arrow the next perpendicular arrow can merge
@@ -145,6 +147,7 @@ impl Default for KeyboardEngine {
             down: [false; 256],
             captured: HashMap::new(),
             inhibited: false,
+            overview_open: false,
             latin: None,
             chord: None,
             chord_ms: 0,
@@ -152,6 +155,10 @@ impl Default for KeyboardEngine {
     }
 }
 impl KeyboardEngine {
+    pub(crate) fn set_overview_open(&mut self, open: bool) {
+        self.overview_open = open;
+    }
+
     /// Install (or clear) the Latin-key fallback.  Called at startup and on every hotkey
     /// reload; never per keystroke.
     pub fn set_latin_fallback(
@@ -299,6 +306,38 @@ impl KeyboardEngine {
         decision
     }
 
+    pub fn event_for_surface(
+        &mut self,
+        vk: u32,
+        pressed: bool,
+        now: Instant,
+        event_ms: u32,
+        settings: bool,
+    ) -> Decision {
+        if settings {
+            Decision {
+                consume: self.modal_event(vk, pressed),
+                ..Decision::default()
+            }
+        } else {
+            self.event_at(vk, pressed, now, event_ms)
+        }
+    }
+
+    pub fn fallback_for_surface(
+        &mut self,
+        key: (u32, u32),
+        repeat: bool,
+        now: Instant,
+        settings: bool,
+    ) -> Option<Action> {
+        if settings {
+            None
+        } else {
+            self.fallback(key, repeat, now)
+        }
+    }
+
     fn event_inner(&mut self, vk: u32, pressed: bool, now: Instant) -> Decision {
         let Some(slot) = self.down.get_mut(vk as usize) else {
             return Decision::default();
@@ -319,7 +358,7 @@ impl KeyboardEngine {
                 } else {
                     None
                 };
-                if let Some(current) = self.bindings.get_mut(&key) {
+                if let Some(current) = key.and_then(|key| self.bindings.get_mut(&key)) {
                     current.last_fire = b.last_fire;
                 }
                 return Decision {
@@ -331,8 +370,9 @@ impl KeyboardEngine {
             }
             return Decision::default();
         }
-        if let Some((_, b)) = self.captured.get_mut(&vk) {
+        if let Some((key, b)) = self.captured.get_mut(&vk) {
             let action = if !b.options.release
+                && (key.is_some() || self.overview_open)
                 && (!self.inhibited
                     || !b.options.allow_inhibiting
                     || b.action == Action::ToggleKeyboardShortcutsInhibit)
@@ -353,6 +393,34 @@ impl KeyboardEngine {
             return Decision::default();
         }
         let mods = self.modifiers();
+        if self.overview_open && mods == 0 {
+            let action = match vk {
+                0x25 => Some(Action::FocusColumnLeft),
+                0x26 => Some(Action::FocusWorkspacePrevious),
+                0x27 => Some(Action::FocusColumnRight),
+                0x28 => Some(Action::FocusWorkspaceNext),
+                0x0D => Some(Action::OverviewSelect),
+                0x1B => Some(Action::OverviewExit),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let binding = Binding {
+                    options: BindOptions {
+                        no_repeat: matches!(action, Action::OverviewSelect | Action::OverviewExit),
+                        allow_inhibiting: false,
+                        ..Default::default()
+                    },
+                    action: action.clone(),
+                    last_fire: Some(now),
+                };
+                self.captured.insert(vk, (None, binding));
+                return Decision {
+                    consume: true,
+                    action: Some(action),
+                    ..Decision::default()
+                };
+            }
+        }
         let Some(key) = self.bound_key(mods, vk) else {
             return Decision::default();
         };
@@ -367,7 +435,7 @@ impl KeyboardEngine {
         } else {
             b.fire(false, now)
         };
-        self.captured.insert(vk, (key, b.clone()));
+        self.captured.insert(vk, (Some(key), b.clone()));
         Decision {
             consume: true,
             action,
@@ -512,6 +580,26 @@ mod tests {
         assert_eq!(e.modifiers(), 4);
         e.modal_event(0xA0, false);
         assert_eq!(e.modifiers(), 0);
+    }
+
+    #[test]
+    fn settings_input_passes_bound_shortcuts_and_retires_preexisting_capture() {
+        let mut e = engine(BindOptions {
+            allow_inhibiting: false,
+            ..Default::default()
+        });
+        let t = Instant::now();
+        e.event_for_surface(0x5b, true, t, 0, true);
+        let d = e.event_for_surface(0x54, true, t, 0, true);
+        assert!(!d.consume && d.action.is_none());
+        assert!(e.fallback_for_surface((8, 0x54), false, t, true).is_none());
+        e.event_for_surface(0x54, false, t, 0, true);
+        e.event_for_surface(0x5b, false, t, 0, true);
+        e.event(0x5b, true, t);
+        assert!(e.event(0x54, true, t).consume);
+        let release = e.event_for_surface(0x54, false, t, 0, true);
+        assert!(release.consume && release.action.is_none());
+        assert!(!e.event_for_surface(0x54, false, t, 0, true).consume);
     }
     #[test]
     fn modal_unbound_down_cannot_turn_into_a_binding_on_repeat() {
@@ -805,6 +893,38 @@ mod tests {
         e.configure(&[(0, 0x1B, Action::OverviewToggle)], &HashMap::new());
         assert!(!e.event(0x1B, true, t).consume);
         assert!(!e.event(0x1B, false, t).consume);
+    }
+
+    #[test]
+    fn overview_keys_capture_only_presses_started_in_overview() {
+        let mut e = KeyboardEngine::default();
+        let t = Instant::now();
+        assert!(!e.event(0x27, true, t).consume);
+        e.set_overview_open(true);
+        assert!(!e.event(0x27, true, t).consume);
+        assert!(!e.event(0x27, false, t).consume);
+        for (vk, action) in [
+            (0x25, Action::FocusColumnLeft),
+            (0x26, Action::FocusWorkspacePrevious),
+            (0x27, Action::FocusColumnRight),
+            (0x28, Action::FocusWorkspaceNext),
+            (0x1B, Action::OverviewExit),
+        ] {
+            assert_eq!(e.event(vk, true, t).action, Some(action));
+            assert!(e.event(vk, false, t).consume);
+        }
+        assert_eq!(e.event(0x0D, true, t).action, Some(Action::OverviewSelect));
+        assert!(e.event(0x0D, true, t).action.is_none());
+        assert_eq!(
+            e.event(0x27, true, t).action,
+            Some(Action::FocusColumnRight)
+        );
+        e.set_overview_open(false);
+        let repeat = e.event(0x27, true, t);
+        assert!(repeat.consume && repeat.action.is_none());
+        assert!(e.event(0x27, false, t).consume);
+        assert!(e.event(0x0D, false, t).consume);
+        assert!(!e.event(0x0D, true, t).consume);
     }
     #[test]
     fn fallback_obeys_cooldown_and_never_fires_release_bind() {

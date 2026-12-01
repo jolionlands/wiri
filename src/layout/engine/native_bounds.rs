@@ -65,7 +65,7 @@ pub struct NativeBoundsQuery {
     context: NativeBoundsContext,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct NativeBoundsCache {
     generation: u64,
     revision: u64,
