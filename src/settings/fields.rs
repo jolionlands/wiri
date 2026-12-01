@@ -86,6 +86,20 @@ pub const FIELDS: &[FieldSpec] = &[
         kind: FieldKind::Text,
     },
     FieldSpec {
+        key: "depth_enabled",
+        label: "3D depth",
+        hint: "Windows float on shadows, the focused one highest",
+        page: 1,
+        kind: FieldKind::Boolean,
+    },
+    FieldSpec {
+        key: "depth_lift",
+        label: "Depth height",
+        hint: "0.25–3; 1 is normal, 2 floats twice as high",
+        page: 1,
+        kind: FieldKind::Text,
+    },
+    FieldSpec {
         key: "animations_enabled",
         label: "Animate window movement",
         hint: "Switch off to reduce motion",
@@ -124,6 +138,20 @@ pub const FIELDS: &[FieldSpec] = &[
         key: "warp_on_focus",
         label: "Move pointer to focused window",
         hint: "Applies when keyboard focus changes",
+        page: 2,
+        kind: FieldKind::Boolean,
+    },
+    FieldSpec {
+        key: "touchpad_gestures",
+        label: "Touchpad swipes",
+        hint: "3 and 4 fingers navigate; set Windows’ swipes to Nothing",
+        page: 2,
+        kind: FieldKind::Boolean,
+    },
+    FieldSpec {
+        key: "hot_corner",
+        label: "Overview hot corner",
+        hint: "Push the pointer into the top-left corner",
         page: 2,
         kind: FieldKind::Boolean,
     },
@@ -183,6 +211,13 @@ pub fn initial_values(c: &Config) -> Values {
         ),
         ("focus_ring_width", c.layout.focus_ring_width.to_string()),
         ("focus_ring_color", c.layout.focus_ring_color.clone()),
+        ("depth_enabled", c.layout.effects.depth.on.to_string()),
+        ("depth_lift", c.layout.effects.depth.lift.to_string()),
+        ("touchpad_gestures", c.input.touchpad_enabled.to_string()),
+        (
+            "hot_corner",
+            c.gestures.hot_corners.top_left_enabled().to_string(),
+        ),
         ("animations_enabled", c.animations.enabled.to_string()),
         ("animation_slowdown", c.animations.slowdown.to_string()),
         ("mod_key", c.input.mod_key.clone()),
@@ -273,6 +308,7 @@ pub fn changed_fragment(before: &Values, after: &Values) -> Result<String> {
         String::new(),
         String::new(),
     );
+    let (mut depth, mut touchpad, mut corners) = (String::new(), String::new(), String::new());
     for (key, value) in after {
         if before.get(key) == Some(value) {
             continue;
@@ -352,6 +388,25 @@ pub fn changed_fragment(before: &Values, after: &Values) -> Result<String> {
                 "show_startup_help" => {
                     overlay.push_str(&format!("skip-at-startup {};\n", !boolean(value)?))
                 }
+                // A later `depth {}` block turns depth on unless it says otherwise, so both
+                // keys are always written together.
+                "depth_enabled" | "depth_lift" => {
+                    if depth.is_empty() {
+                        let on = boolean(after.get("depth_enabled").map_or("false", |v| v))?;
+                        let lift = number(
+                            after.get("depth_lift").map_or("1", |v| v.as_str()),
+                            0.25,
+                            3.0,
+                            false,
+                        )?;
+                        depth.push_str(&format!("on {on};\nlift {lift};\n"));
+                    }
+                }
+                // `touchpad { off }` only clears wiri's swipe opt-in; the device stays on.
+                "touchpad_gestures" => {
+                    touchpad.push_str(&format!("off {};\n", !boolean(value)?))
+                }
+                "hot_corner" => corners.push_str(&format!("off {};\n", !boolean(value)?)),
                 _ => bail!("Unsupported setting"),
             }
             Ok(())
@@ -361,12 +416,15 @@ pub fn changed_fragment(before: &Values, after: &Values) -> Result<String> {
     layout.push_str(&block("gaps", &gaps));
     layout.push_str(&block("border", &border));
     layout.push_str(&block("focus-ring", &ring));
+    layout.push_str(&block("depth", &depth));
+    input.push_str(&block("touchpad", &touchpad));
     let result = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         block("layout", &layout),
         block("input", &input),
         block("animations", &animations),
-        block("hotkey-overlay", &overlay)
+        block("hotkey-overlay", &overlay),
+        block("gestures", &block("hot-corners", &corners))
     );
     validate_fragment(&result)?;
     Ok(result)
@@ -585,6 +643,41 @@ mod tests {
         std::fs::remove_file(dir.join("part.kdl")).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         decoded
+    }
+
+    #[test]
+    fn depth_touchpad_and_hot_corner_switches_write_what_they_say() {
+        let source = "layout { depth { lift 2; off; } }\ninput { touchpad { off; } }\n";
+        let decoded = decode_text(source, "fixture.kdl", None);
+        assert!(!decoded.has_errors(), "{:?}", decoded.issues);
+        let before = initial_values(&decoded.config);
+        assert_eq!(before["depth_enabled"], "false");
+        assert_eq!(before["depth_lift"], "2");
+        assert_eq!(before["touchpad_gestures"], "false");
+        assert_eq!(before["hot_corner"], "true");
+        let mut after = before.clone();
+        after.insert("depth_enabled".into(), "true".into());
+        after.insert("touchpad_gestures".into(), "true".into());
+        after.insert("hot_corner".into(), "false".into());
+        let fragment = changed_fragment(&before, &after).unwrap();
+        let result = compose(source, &fragment);
+        assert!(!result.has_errors(), "{:?}", result.issues);
+        let depth = &result.config.layout.effects.depth;
+        assert!(depth.on);
+        assert_eq!(depth.lift, 2.0, "the height is kept");
+        assert!(result.config.input.touchpad_enabled);
+        assert!(!result.config.gestures.hot_corners.top_left_enabled());
+        assert!(!result.config.gestures.enabled, "no drag gestures as a side effect");
+        // Changing only the height must not switch depth on.
+        let mut height = before.clone();
+        height.insert("depth_lift".into(), "1.5".into());
+        let fragment = changed_fragment(&before, &height).unwrap();
+        let result = compose(source, &fragment);
+        assert!(!result.config.layout.effects.depth.on);
+        assert_eq!(result.config.layout.effects.depth.lift, 1.5);
+        let mut bad = before.clone();
+        bad.insert("depth_lift".into(), "9".into());
+        assert!(changed_fragment(&before, &bad).is_err());
     }
 
     #[test]
