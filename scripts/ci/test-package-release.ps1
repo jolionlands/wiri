@@ -47,7 +47,7 @@ try {
     foreach ($target in $machines.Keys) {
         $bin = Join-Path $root $target
         New-Item -ItemType Directory -Path $bin | Out-Null
-        foreach ($name in @('wiri.exe', 'wiri-ctl.exe')) { New-PeFixture (Join-Path $bin $name) $machines[$target] }
+        foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) { New-PeFixture (Join-Path $bin $name) $machines[$target] }
         # Exercise both the optional-license and no-license layouts.
         if ($target -eq 'aarch64-pc-windows-msvc') {
             [IO.File]::WriteAllText((Join-Path $source 'LICENSE'), 'Fixture license')
@@ -60,6 +60,8 @@ try {
         $expected = @{
             'wiri.exe' = (Join-Path $bin 'wiri.exe')
             'wiri-ctl.exe' = (Join-Path $bin 'wiri-ctl.exe')
+            # The tray, the shortcut guide and the Start menu open Settings from this file.
+            'wiri-settings.exe' = (Join-Path $bin 'wiri-settings.exe')
             'README.md' = (Join-Path $source 'README.md')
             'default_config.kdl' = (Join-Path $source 'resources\default_config.kdl')
         }
@@ -108,7 +110,7 @@ try {
         $invalid = $packageArgs.Clone(); $invalid.Target = $badTarget
         Assert-Throws { & $helper @invalid } 'Unsupported target'
     }
-    foreach ($name in @('wiri.exe', 'wiri-ctl.exe')) {
+    foreach ($name in @('wiri.exe', 'wiri-ctl.exe', 'wiri-settings.exe')) {
         $path = Join-Path $bin $name
         New-PeFixture $path 0xAA64
         Assert-Throws { & $helper @packageArgs } 'PE machine'
