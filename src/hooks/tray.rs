@@ -162,7 +162,7 @@ unsafe fn create_icon(
     nid.uID = 1;
     nid.uFlags = NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    let tip: Vec<u16> = "wiri - Tiling WM\0".encode_utf16().collect();
+    let tip: Vec<u16> = "Wiri\0".encode_utf16().collect();
     nid.szTip[..tip.len().min(128)].copy_from_slice(&tip[..tip.len().min(128)]);
 
     // Use a default system icon
@@ -367,6 +367,41 @@ impl TrayIcon {
         }
     }
 
+    /// Let the context menu follow Windows' app theme, so it is dark in dark mode.
+    /// Win32 menus only do that when the process opts in through uxtheme's unnamed
+    /// exports: 135 SetPreferredAppMode, 133 AllowDarkModeForWindow, 104
+    /// RefreshImmersiveColorPolicyState and 136 FlushMenuThemes (Windows 10 1903 and
+    /// later).  Where one is missing the lookup fails and the menu stays light.
+    unsafe fn follow_app_theme(hwnd: HWND) {
+        use windows::core::{w, PCSTR};
+        use windows::Win32::Foundation::BOOL;
+        use windows::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
+            return;
+        };
+        let export = |ordinal: usize| GetProcAddress(uxtheme, PCSTR(ordinal as *const u8));
+        if let Some(f) = export(135) {
+            // 1 = AllowDark: menus follow the "app mode" choice in Windows Settings.
+            let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
+                std::mem::transmute(f);
+            set_preferred_app_mode(1);
+        }
+        if let Some(f) = export(133) {
+            let allow_dark_mode_for_window: unsafe extern "system" fn(HWND, BOOL) -> BOOL =
+                std::mem::transmute(f);
+            let _ = allow_dark_mode_for_window(hwnd, true.into());
+        }
+        for ordinal in [104, 136] {
+            if let Some(f) = export(ordinal) {
+                let refresh: unsafe extern "system" fn() = std::mem::transmute(f);
+                refresh();
+            }
+        }
+    }
+
     fn show_context_menu(hwnd: HWND) {
         unsafe {
             let hmenu = match CreatePopupMenu() {
@@ -380,16 +415,16 @@ impl TrayIcon {
             // Build all menu strings as null-terminated UTF-16. Storing in
             // locals keeps the wide strings alive for the duration of the
             // AppendMenuW calls.
-            let focus_prev: Vec<u16> = "Focus Last Tile\0".encode_utf16().collect();
-            let show_hide_text: Vec<u16> = "Show/Hide\0".encode_utf16().collect();
+            let focus_prev: Vec<u16> = "Focus previous window\0".encode_utf16().collect();
+            let show_hide_text: Vec<u16> = "Show or hide tiled windows\0".encode_utf16().collect();
             let screenshot_text: Vec<u16> = "Take screenshot\0".encode_utf16().collect();
             let capture_window_text: Vec<u16> = "Capture focused window\0".encode_utf16().collect();
-            let reload_text: Vec<u16> = "Reload Config\0".encode_utf16().collect();
-            let open_dir_text: Vec<u16> = "Open Config Folder…\0".encode_utf16().collect();
-            let about_text: Vec<u16> = "About wiri…\0".encode_utf16().collect();
-            let quit_text: Vec<u16> = "Quit\0".encode_utf16().collect();
+            let reload_text: Vec<u16> = "Reload config\0".encode_utf16().collect();
+            let open_dir_text: Vec<u16> = "Open config folder\0".encode_utf16().collect();
+            let about_text: Vec<u16> = "About Wiri\0".encode_utf16().collect();
+            let quit_text: Vec<u16> = "Quit Wiri\0".encode_utf16().collect();
 
-            let settings_text: Vec<u16> = "Wiri Settings…\0".encode_utf16().collect();
+            let settings_text: Vec<u16> = "Settings\0".encode_utf16().collect();
             AppendMenuW(
                 hmenu,
                 MF_STRING,
@@ -448,6 +483,8 @@ impl TrayIcon {
 
             let mut pt = POINT { x: 0, y: 0 };
             let _ = GetCursorPos(&mut pt);
+            // Follow the current Windows app theme (dark or light) every time it opens.
+            Self::follow_app_theme(hwnd);
 
             // Set foreground window so the menu dismisses properly
             let _ = SetForegroundWindow(hwnd);
@@ -466,7 +503,7 @@ impl TrayIcon {
     }
 
     /// Open the wiri config folder in Explorer, creating it if missing.
-    /// Used by the tray menu's "Open Config Folder…" item.
+    /// Used by the tray menu's "Open config folder" item.
     pub fn open_config_folder() -> Result<()> {
         let dir = crate::config::default_config_dir()
             .ok_or_else(|| anyhow::anyhow!("APPDATA environment variable not set"))?;

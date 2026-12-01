@@ -1192,7 +1192,7 @@ Emitted when the configuration file is reloaded (niri's `ConfigLoaded { failed }
 | `warnings` | `number` | How many things in the file wiri ignores (niri options it lacks, binds that cannot work on Windows) |
 
 **When:** the file watcher saw the config (or a file it includes) change and 200 ms of quiet passed,
-the `reload_config` request was processed, or **Reload Config** was chosen in the tray menu.  A tray
+the `reload_config` request was processed, or **Reload config** was chosen in the tray menu.  A tray
 balloon with the same text is shown when `failed` is true.  Also the last thing of the state a new
 subscriber is told first (§6.2): how the config loaded at startup, or the last reload since.  After a
 config with errors at startup it is `failed: true` and wiri runs on its defaults.

@@ -29,7 +29,7 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled},
+            Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, SetFocus},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::*,
         },
@@ -91,9 +91,6 @@ const NEW_RULE: usize = 129;
 const HOME_SURFACE: usize = 130;
 const GUIDE_HOME: usize = 131;
 const GUIDE_FULL: usize = 132;
-const GO_LAYOUT: usize = 140;
-const GO_SHORTCUTS: usize = 141;
-const GO_APPLICATIONS: usize = 142;
 const ALL_SHORTCUTS: usize = 143;
 const FIELD_BASE: usize = 200;
 /// Owner-drawn frame around the edit control whose id is added.
@@ -155,6 +152,20 @@ const GROUPS: &[(usize, &str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Settings that only matter while a switch is on: (setting, the switch).  They
+/// are hidden while the switch is off; their saved values are kept.
+const DEPENDS_ON: &[(&str, &str)] = &[
+    ("focus_delay_ms", "focus_follows_mouse"),
+    ("depth_lift", "depth_enabled"),
+    ("animation_slowdown", "animations_enabled"),
+];
+
+/// How much taller a setting row gets when its name and hint wrap to
+/// (name lines, hint lines).
+fn wrap_extra((label_lines, hint_lines): (i32, i32)) -> i32 {
+    (label_lines - 1) * 22 + (hint_lines - 1).max(0) * 20
+}
 
 /// The words a choice shows; the stored value stays the config's own word.
 fn choice_label(value: &str) -> String {
@@ -583,6 +594,10 @@ struct App {
     cards: usize,
     /// The panel had room for notes beside headings when the page was built.
     wide: bool,
+    /// Each setting card's words and how many lines they wrapped to when the page
+    /// was built; a resize that changes the wrapping rebuilds the page.
+    wrap_texts: Vec<(String, String)>,
+    wrap_key: Vec<(i32, i32)>,
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -708,6 +723,8 @@ impl App {
             guide_sections: Vec::new(),
             guide_cols: 1,
             guide_y: 0,
+            wrap_texts: Vec::new(),
+            wrap_key: Vec::new(),
             form_y: 0,
             cards: 0,
             wide: true,
@@ -1246,26 +1263,89 @@ impl App {
         SendMessageW(hwnd, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
         Ok(hwnd)
     }
+    /// Lines `text` takes in `font` when wrapped to `width` device pixels, at most `max`.
+    unsafe fn wrapped_lines(&self, text: &str, font: HFONT, width: i32, max: i32) -> i32 {
+        if text.is_empty() {
+            return 1;
+        }
+        let dc = CreateCompatibleDC(HDC::default());
+        let old = SelectObject(dc, font);
+        let mut metrics = TEXTMETRICW::default();
+        let _ = GetTextMetricsW(dc, &mut metrics);
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: width.max(1),
+            bottom: 0,
+        };
+        let mut buffer: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(
+            dc,
+            &mut buffer,
+            &mut r,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL,
+        );
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        let line = metrics.tmHeight.max(1);
+        ((r.bottom + line - 1) / line).clamp(1, max)
+    }
+    /// How many lines a setting card's name and hint need at the current width,
+    /// leaving `reserve` units at the right for its control.
+    unsafe fn row_lines(&self, label: &str, hint: &str, reserve: i32) -> (i32, i32) {
+        let width = self.panel_width_px() - self.scale(18 + reserve);
+        (
+            self.wrapped_lines(label, self.font, width, 2),
+            if hint.is_empty() {
+                0
+            } else {
+                self.wrapped_lines(hint, self.small_font, width, 3)
+            },
+        )
+    }
     /// A setting card: the words on the left, room for a control on the right.
-    unsafe fn setting_row(&mut self, label: &str, hint: &str, y: i32, height: i32) -> Result<()> {
-        self.card(y, height)?;
-        self.label(label, (18, y + 12, -262, 22), self.font, true, false, false)?;
+    /// Words that do not fit beside the control wrap, and the card grows to hold
+    /// them; returns how much taller than `height` it became.
+    unsafe fn setting_row(&mut self, label: &str, hint: &str, y: i32, height: i32) -> Result<i32> {
+        let (label_lines, hint_lines) = self.row_lines(label, hint, 262);
+        self.wrap_key.push((label_lines, hint_lines));
+        self.wrap_texts.push((label.to_owned(), hint.to_owned()));
+        let extra = wrap_extra((label_lines, hint_lines));
+        self.card(y, height + extra)?;
+        self.label(
+            label,
+            (18, y + 12, -262, 22 * label_lines),
+            self.font,
+            true,
+            false,
+            false,
+        )?;
         if !hint.is_empty() {
             self.label(
                 hint,
-                (18, y + 34, -262, 20),
+                (18, y + 12 + 22 * label_lines, -262, 20 * hint_lines),
                 self.small_font,
                 true,
                 false,
                 false,
             )?;
         }
-        Ok(())
+        Ok(extra)
+    }
+    /// Whether the page's setting cards would wrap differently at the current width.
+    unsafe fn wrapping_changed(&self) -> bool {
+        self.wrap_texts
+            .iter()
+            .map(|(label, hint)| self.row_lines(label, hint, 262))
+            .ne(self.wrap_key.iter().copied())
     }
     unsafe fn field(&mut self, index: usize, y: i32) -> Result<i32> {
         let f = fields::FIELDS[index];
         let id = FIELD_BASE + index;
-        self.setting_row(f.label, f.hint, y, 64)?;
+        let extra = self.setting_row(f.label, f.hint, y, 64)?;
+        // The control stays centered on a card that grew for wrapped words.
+        let top = y;
+        let y = y + extra / 2;
         let value = self.draft.get(f.key).cloned().unwrap_or_default();
         match f.kind {
             FieldKind::Text => {
@@ -1287,7 +1367,20 @@ impl App {
                 self.combo(id, &items, selected, INSET, y + 16, 220, true)?;
             }
         }
-        Ok(y + 68)
+        Ok(top + 68 + extra)
+    }
+    /// Whether a setting is shown: one that depends on a switch needs it on.
+    fn shown(&self, key: &str) -> bool {
+        DEPENDS_ON
+            .iter()
+            .find(|(setting, _)| *setting == key)
+            .is_none_or(|(_, switch)| self.draft.get(*switch).is_some_and(|v| v == "true"))
+    }
+    /// Whether toggling the field control `id` shows or hides other settings.
+    fn has_dependents(&self, id: usize) -> bool {
+        id.checked_sub(FIELD_BASE)
+            .and_then(|index| fields::FIELDS.get(index))
+            .is_some_and(|f| DEPENDS_ON.iter().any(|(_, switch)| *switch == f.key))
     }
     /// The page's settings, one card each, under their group headings.
     unsafe fn grouped_fields(&mut self, page: usize, mut y: i32) -> Result<i32> {
@@ -1295,6 +1388,9 @@ impl App {
             self.heading(title, y)?;
             y += 34;
             for key in keys.iter() {
+                if !self.shown(key) {
+                    continue;
+                }
                 if let Some(index) = fields::FIELDS.iter().position(|f| f.key == *key) {
                     y = self.field(index, y)?;
                 }
@@ -1303,8 +1399,11 @@ impl App {
         }
         Ok(y)
     }
-    /// The scroll panel's width in device pixels (it reaches 8 px into the right
-    /// margin, so cards end on the header's right edge while no scroll bar shows).
+    /// The width, in device pixels, that the page's controls are laid out in.  It
+    /// reaches 8 px into the right margin (cards keep an 8 px right inset), so cards
+    /// end on the header's right edge.  It never changes with the scroll bar: the
+    /// panel window is wider by `scrollbar_px`, and the bar sits in that gutter, so
+    /// every page has the same card width whether it scrolls or not.
     fn panel_width_px(&self) -> i32 {
         let mut r = RECT::default();
         unsafe {
@@ -1312,14 +1411,17 @@ impl App {
         }
         (r.right - self.scale(CONTENT_X) - self.scale(RIGHT) + self.scale(8)).max(self.scale(200))
     }
+    /// The vertical scroll bar's width at this DPI: the gutter right of the cards.
+    fn scrollbar_px(&self) -> i32 {
+        unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) }
+    }
     /// Whether the panel has room for the notes beside section headings.
     fn is_wide(&self) -> bool {
         self.panel_width_px() * 96 / self.dpi.max(96) as i32 >= 640
     }
-    /// Inner width of a guide card in device pixels, leaving room for a scroll bar.
+    /// Inner width of a guide card in device pixels.
     fn guide_inner_px(&self) -> i32 {
-        let scrollbar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi) };
-        (self.panel_width_px() - self.scale(8) - self.scale(36) - scrollbar).max(self.scale(120))
+        (self.panel_width_px() - self.scale(8) - self.scale(36)).max(self.scale(120))
     }
     fn guide_columns(&self, sections: &[Section], home: bool) -> usize {
         let scale = self.dpi as f64 / 96.0;
@@ -1368,6 +1470,8 @@ impl App {
         self.switches.clear();
         self.links.clear();
         self.guide_sections.clear();
+        self.wrap_texts.clear();
+        self.wrap_key.clear();
         self.content_height = 0;
         self.scroll = 0;
         self.cards = 0;
@@ -1543,17 +1647,9 @@ impl App {
                 y,
                 22,
             )?;
-            y += 30;
         } else {
-            y = self.guide_card(GUIDE_HOME, vec![Section { title: "", rows }], y)?;
+            self.guide_card(GUIDE_HOME, vec![Section { title: "", rows }], y)?;
         }
-
-        y += 20;
-        self.heading("Customize", y)?;
-        y += 32;
-        self.button("Layout", GO_LAYOUT, 0, y, 132)?;
-        self.button("Shortcuts", GO_SHORTCUTS, 142, y, 132)?;
-        self.button("Application rules", GO_APPLICATIONS, 284, y, 164)?;
         if !self.startup_error.is_empty() || self.document.is_none() {
             self.status =
                 "Configuration or startup needs attention. Open Diagnostics for details.".into();
@@ -1666,14 +1762,14 @@ impl App {
             false,
         )?;
         SendMessageW(label, WM_SETFONT, WPARAM(self.font.0 as usize), LPARAM(0));
-        self.button_right("&Stage shortcut", STAGE, INSET, y + 142, 160, true)?;
+        self.button_right("&Add shortcut", STAGE, INSET, y + 142, 160, true)?;
         y += 192 + 12;
         let staged = self.shortcuts.len();
         self.note(
-            &if staged == 0 {
-                "Staged shortcuts are applied together when you save.".to_string()
-            } else {
-                format!("{staged} shortcut change(s) staged. Save changes applies them.")
+            &match staged {
+                0 => "Added shortcuts take effect when you save.".to_string(),
+                1 => "1 shortcut change added. Save changes applies it.".to_string(),
+                n => format!("{n} shortcut changes added. Save changes applies them."),
             },
             y,
             22,
@@ -1683,7 +1779,7 @@ impl App {
         let rules = self.document.as_ref().unwrap().root_rules()?;
         let mut y = 0;
         self.heading_beside("Rules in your config", y, 186)?;
-        self.link_right("Open advanced config", OPEN_CONFIG, y - 4, 170)?;
+        self.link_right("Open config file", OPEN_CONFIG, y - 4, 140)?;
         y += 30;
         self.note(
             "Order is kept. Rules in included files stay in those files.",
@@ -1692,13 +1788,13 @@ impl App {
         )?;
         y += 32;
         if rules.is_empty() {
-            self.setting_row(
+            let extra = self.setting_row(
                 "No application rules yet",
                 "Rules decide where an app opens and how wide it starts. Add one below.",
                 y,
                 64,
             )?;
-            y += 64;
+            y += 64 + extra;
         } else {
             // The list, the selected rule's KDL and its edit action share one card.
             let card_h = 16 + 124 + 12 + 168 + 12 + 32 + 16;
@@ -1808,66 +1904,40 @@ impl App {
             22,
         )?;
         y += 32;
-        let rows_h = 4 * 60 + 8;
-        self.card(y, rows_h)?;
+        // (control, name, hint, value); the opening mode's control is a choice.
         let rows = [
             (
-                APP_ID,
+                Some(APP_ID),
                 "Executable name",
                 "For example notepad.exe",
                 self.app_id.clone(),
             ),
             (
-                WORKSPACE,
+                Some(WORKSPACE),
                 "Workspace",
                 "A named workspace, or blank to inherit",
                 self.workspace.clone(),
             ),
             (
-                RULE_WIDTH,
+                Some(RULE_WIDTH),
                 "Column width",
                 "Pixels, a percentage, app, or blank to inherit",
                 self.rule_width.clone(),
             ),
+            (
+                None,
+                "Opening mode",
+                "Floating windows sit above the columns",
+                String::new(),
+            ),
         ];
-        let mut row_y = y + 4;
-        for (id, label, hint, value) in rows {
-            self.label(
-                label,
-                (18, row_y + 10, -262, 22),
-                self.font,
-                true,
-                false,
-                false,
-            )?;
-            self.label(
-                hint,
-                (18, row_y + 32, -262, 20),
-                self.small_font,
-                true,
-                false,
-                false,
-            )?;
-            self.text_input(id, &value, INSET, row_y + 14, 220, false, true)?;
-            row_y += 60;
-        }
-        let _ = EnableWindow(self.controls[&APP_ID], !editing);
-        self.label(
-            "Opening mode",
-            (18, row_y + 10, -262, 22),
-            self.font,
-            true,
-            false,
-            false,
-        )?;
-        self.label(
-            "Floating windows sit above the columns",
-            (18, row_y + 32, -262, 20),
-            self.small_font,
-            true,
-            false,
-            false,
-        )?;
+        // Words that do not fit beside a control wrap; the card grows to hold them.
+        let lines: Vec<(i32, i32)> = rows
+            .iter()
+            .map(|(_, label, hint, _)| self.row_lines(label, hint, 262))
+            .collect();
+        let rows_h = 4 * 60 + 8 + lines.iter().copied().map(wrap_extra).sum::<i32>();
+        self.card(y, rows_h)?;
         let modes: Vec<String> = ["Use default", "Floating", "Tiled"]
             .iter()
             .map(|s| s.to_string())
@@ -1877,14 +1947,40 @@ impl App {
             Some(true) => 1,
             Some(false) => 2,
         };
-        self.combo(FLOATING, &modes, selected, INSET, row_y + 14, 220, true)?;
+        let mut row_y = y + 4;
+        for ((id, label, hint, value), (label_lines, hint_lines)) in rows.into_iter().zip(lines) {
+            self.wrap_texts.push((label.to_owned(), hint.to_owned()));
+            self.wrap_key.push((label_lines, hint_lines));
+            let extra = wrap_extra((label_lines, hint_lines));
+            self.label(
+                label,
+                (18, row_y + 10, -262, 22 * label_lines),
+                self.font,
+                true,
+                false,
+                false,
+            )?;
+            self.label(
+                hint,
+                (18, row_y + 10 + 22 * label_lines, -262, 20 * hint_lines),
+                self.small_font,
+                true,
+                false,
+                false,
+            )?;
+            let control_y = row_y + 14 + extra / 2;
+            match id {
+                Some(id) => self.text_input(id, &value, INSET, control_y, 220, false, true)?,
+                None => {
+                    self.combo(FLOATING, &modes, selected, INSET, control_y, 220, true)?;
+                }
+            }
+            row_y += 60 + extra;
+        }
+        let _ = EnableWindow(self.controls[&APP_ID], !editing);
         y += rows_h + 14;
         self.button(
-            if editing {
-                "Stage rule changes"
-            } else {
-                "Stage application rule"
-            },
+            if editing { "Update rule" } else { "Add rule" },
             ADD_RULE,
             0,
             y,
@@ -1894,10 +1990,10 @@ impl App {
         let _ = EnableWindow(self.controls[&PREVIEW_RULE], !editing);
         let staged = self.new_rules.len();
         self.note(
-            &if staged == 0 {
-                "Preview matches checks the windows Wiri saw last.".to_string()
-            } else {
-                format!("{staged} new rule(s) staged. Save changes applies them.")
+            &match staged {
+                0 => "Preview matches checks the windows Wiri saw last.".to_string(),
+                1 => "1 new rule added. Save changes applies it.".to_string(),
+                n => format!("{n} new rules added. Save changes applies them."),
             },
             y + 44,
             22,
@@ -1933,11 +2029,11 @@ impl App {
         )?;
         y += height + 14;
         self.note(
-            "Gap and width defaults are on Layout. Named workspaces and per-display settings live in the advanced config; Windows Settings controls resolution and refresh rate.",
+            "Named workspaces and per-display settings are in the config file. Resolution and refresh rate are in Windows Settings.",
             y,
             40,
         )?;
-        self.button("Open advanced config", OPEN_CONFIG, 0, y + 50, 205)?;
+        self.button("Open config file", OPEN_CONFIG, 0, y + 50, 180)?;
         Ok(())
     }
     unsafe fn build_diagnostics(&mut self) -> Result<()> {
@@ -2031,12 +2127,12 @@ impl App {
             y += height + 20;
         }
         y = total + 18;
-        self.button("Open config file", OPEN_CONFIG, 0, y, 165)?;
-        self.button("Config folder", OPEN_FOLDER, 177, y, 150)?;
-        self.button("Log folder", OPEN_LOG, 0, y + 44, 165)?;
-        self.button("Releases on GitHub", RELEASES, 177, y + 44, 170)?;
+        self.button("Open config file", OPEN_CONFIG, 0, y, 180)?;
+        self.button("Open config folder", OPEN_FOLDER, 192, y, 180)?;
+        self.button("Open log folder", OPEN_LOG, 0, y + 44, 180)?;
+        self.button("Releases on GitHub", RELEASES, 192, y + 44, 180)?;
         self.note(
-            "Saved settings use small include files and backups beside your config, so keep them together. Comments and advanced settings are kept; nothing is compacted automatically.",
+            "Settings saves its changes in small files next to your config, with backups, so keep them together. Your comments and hand-written settings are never removed.",
             y + 98,
             40,
         )?;
@@ -2172,7 +2268,7 @@ impl App {
         self.capture();
         ensure!(
             !self.unstaged_rule(),
-            "Stage the application rule changes or choose Revert before editing another rule."
+            "Choose Update rule, or Revert, before editing another rule."
         );
         let index = self.selected_rule.context("Select a rule first.")?;
         let raw = self.rule_text(index)?;
@@ -2897,11 +2993,14 @@ impl App {
         )?;
         let panel_top = self.scale(PANEL_Y);
         let footer_top = h - self.scale(FOOTER_H);
+        // The panel window adds the scroll bar's gutter in the right margin;
+        // controls are laid out in `inner` either way (see `panel_width_px`).
+        let inner = self.panel_width_px();
         MoveWindow(
             self.panel,
             x,
             panel_top,
-            self.panel_width_px(),
+            (inner + self.scrollbar_px()).min((w - x).max(inner)),
             (footer_top - panel_top - self.scale(8)).max(self.scale(90)),
             false,
         )?;
@@ -2950,20 +3049,21 @@ impl App {
             },
             false,
         );
-        // Showing or hiding the scroll bar changes the client width.
+        // Showing or hiding the scroll bar changes the panel's client width, but
+        // not the width the controls use: the bar has its own gutter.
         GetClientRect(self.panel, &mut panel)?;
+        let inner = inner.min(panel.right.max(1));
         for c in &self.children {
             let width = if c.width < 0 {
-                (panel.right - self.scale(c.x + c.width.abs())).max(1)
+                (inner - self.scale(c.x + c.width.abs())).max(1)
             } else if c.right {
-                self.scale(c.width)
-                    .min((panel.right - self.scale(c.x)).max(1))
+                self.scale(c.width).min((inner - self.scale(c.x)).max(1))
             } else {
                 self.scale(c.width)
-                    .min((panel.right - self.scale(c.x + 8)).max(1))
+                    .min((inner - self.scale(c.x + 8)).max(1))
             };
             let left = if c.right {
-                (panel.right - self.scale(c.x) - width).max(0)
+                (inner - self.scale(c.x) - width).max(0)
             } else {
                 self.scale(c.x)
             };
@@ -3023,7 +3123,7 @@ impl App {
         self.capture();
         ensure!(
             !self.unstaged_forms(),
-            "Stage the unfinished shortcut or application rule before saving, or choose Revert to discard drafts. Your other edits are kept."
+            "Add the unfinished shortcut or rule first, or choose Revert to discard drafts. Your other edits are kept."
         );
         let mut fragment = fields::changed_fragment(&self.baseline, &self.draft)?;
         if !self.shortcuts.is_empty() {
@@ -3134,7 +3234,7 @@ impl App {
                         LPARAM(0),
                     );
                 }
-                anyhow::bail!("Stage the current rule changes or choose Revert before selecting another rule.");
+                anyhow::bail!("Choose Update rule, or Revert, before selecting another rule.");
             }
             let i = SendMessageW(
                 self.controls[&RULE_LIST],
@@ -3165,23 +3265,22 @@ impl App {
                 let _ = InvalidateRect(hwnd, None, false);
             }
             self.capture();
+            if self.has_dependents(id) {
+                // The settings that need this switch appear or go with it.  Posted:
+                // the switch is still inside its own click notification.
+                let _ = PostMessageW(self.hwnd, REBUILD, WPARAM(0), LPARAM(0));
+            }
         } else if n == BN_CLICKED as u16 {
             match id {
-                GO_LAYOUT | GO_SHORTCUTS | GO_APPLICATIONS | ALL_SHORTCUTS => {
+                ALL_SHORTCUTS => {
                     self.capture();
-                    self.page = match id {
-                        GO_LAYOUT => 1,
-                        GO_APPLICATIONS => 3,
-                        _ => 2,
-                    };
+                    self.page = 2;
                     SendMessageW(self.nav, LB_SETCURSEL, WPARAM(self.page), LPARAM(0));
                     self.build_page()?;
-                    if id == ALL_SHORTCUTS {
-                        // The guide follows the input settings; reveal it
-                        // without changing any draft values.
-                        self.scroll = self.scale(self.guide_y);
-                        self.layout()?;
-                    }
+                    // The guide follows the input settings; reveal it without
+                    // changing any draft values.
+                    self.scroll = self.scale(self.guide_y);
+                    self.layout()?;
                 }
                 REPLACE_LABEL => {
                     if let Some(hwnd) = self.controls.get(&REPLACE).copied() {
@@ -3240,7 +3339,7 @@ impl App {
                         .cloned();
                     ensure!(
                         self.replace || previous.is_none(),
-                        "These keys already have a staged change. Tick Replace to change it again."
+                        "These keys already have an unsaved change. Tick Replace to change it again."
                     );
                     if let Some(key) = previous {
                         self.shortcuts.remove(&key);
@@ -3253,7 +3352,7 @@ impl App {
                     self.action = fields::COMMON_ACTIONS[0].into();
                     self.replace = false;
                     self.status =
-                        "Shortcut staged. Save changes applies it with your other edits.".into();
+                        "Shortcut added. Save changes applies it with your other edits.".into();
                     let scroll = self.scroll;
                     self.build_page()?;
                     self.scroll = scroll;
@@ -3284,8 +3383,7 @@ impl App {
                         self.reset_rule_form();
                     }
                     self.status =
-                        "Application rule staged. Save changes applies it with your other edits."
-                            .into();
+                        "Rule added. Save changes applies it with your other edits.".into();
                     let scroll = self.scroll;
                     self.build_page()?;
                     self.scroll = scroll;
@@ -3296,7 +3394,7 @@ impl App {
                     self.capture();
                     ensure!(
                         !self.unstaged_rule(),
-                        "Stage the current rule changes or choose Revert before starting a new rule."
+                        "Choose Update rule, or Revert, before starting a new rule."
                     );
                     self.reset_rule_form();
                     self.build_page()?;
@@ -3455,7 +3553,7 @@ unsafe fn close_with_prompt(
     // the IPC worker can finish and notify this window while it is open.
     let answer = if dirty {
         prompt(if unfinished {
-            "Save your changes before closing?\n\nUnfinished shortcut or rule forms must be staged first. Choose Cancel to stage them, or No to discard all changes."
+            "Save your changes before closing?\n\nUnfinished shortcut or rule forms are saved only after you add them. Choose Cancel to add them, or No to discard all changes."
         } else {
             "Save your changes before closing?"
         })
@@ -3561,7 +3659,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_COMMAND => app.command(wp.0 & 0xffff, ((wp.0 >> 16) & 0xffff) as u16),
         WM_SIZE => {
             let result = app.layout();
-            if app.guide_needs_rebuild() {
+            if app.guide_needs_rebuild() || app.wrapping_changed() {
                 let _ = PostMessageW(hwnd, REBUILD, WPARAM(0), LPARAM(0));
             }
             result
@@ -3569,10 +3667,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         REBUILD => {
             app.capture();
             let scroll = app.scroll;
-            app.build_page().and_then(|()| {
-                app.scroll = scroll;
-                app.layout()
-            })
+            // Keyboard focus stays on the same control across the rebuild.
+            let focus = GetFocus();
+            let focused = app
+                .children
+                .iter()
+                .any(|c| c.hwnd == focus)
+                .then(|| GetDlgCtrlID(focus).max(0) as usize)
+                .filter(|id| *id != 0);
+            app.build_page()
+                .and_then(|()| {
+                    app.scroll = scroll;
+                    app.layout()
+                })
+                .map(|()| {
+                    if let Some(control) = focused.and_then(|id| app.controls.get(&id)) {
+                        let _ = SetFocus(*control);
+                    }
+                })
         }
         // The manager asks an open Settings to show a page (the shortcut guide's
         // "Open Wiri Settings", the `open-settings` action); draft values are kept.
@@ -3804,6 +3916,15 @@ impl Window {
                 )?;
             }
         }
+        // The page was built before the window had its final size.  Rebuild it now
+        // if the width changes what it shows (notes beside headings, guide columns,
+        // wrapped words), so the first frame is already right.
+        {
+            let mut app = window.state.borrow_mut();
+            if app.guide_needs_rebuild() || app.wrapping_changed() {
+                app.build_page()?;
+            }
+        }
         let _ = ShowWindow(hwnd, if offline { SW_SHOWNOACTIVATE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
         Ok(window)
@@ -3936,11 +4057,9 @@ pub fn self_test(out: &Path) -> Result<()> {
         };
         let window = Window::create(&options, true)?;
         ensure!(
-            [140, 141, 142, 143]
-                .iter()
-                .all(|id| window.state.borrow().controls.contains_key(id))
+            window.state.borrow().controls.contains_key(&ALL_SHORTCUTS)
                 && window.state.borrow().content_height <= 470,
-            "Home is missing compact configuration links or exceeds its normal viewport"
+            "Home is missing its See all shortcuts link or exceeds its normal viewport"
         );
         ensure!(
             !window
@@ -3984,20 +4103,48 @@ pub fn self_test(out: &Path) -> Result<()> {
             "Stop did not become available after the matching refresh completed"
         );
         drop(busy_probe);
-        for (id, page) in [
-            (GO_LAYOUT, 1),
-            (GO_SHORTCUTS, 2),
-            (GO_APPLICATIONS, 3),
-            (ALL_SHORTCUTS, 2),
-        ] {
-            window.page(0);
-            let button = window.state.borrow().controls[&id];
-            SendMessageW(button, BM_CLICK, WPARAM(0), LPARAM(0));
+        window.page(0);
+        let button = window.state.borrow().controls[&ALL_SHORTCUTS];
+        SendMessageW(button, BM_CLICK, WPARAM(0), LPARAM(0));
+        ensure!(
+            window.state.borrow().page == 2,
+            "Home's See all shortcuts link did not navigate"
+        );
+        // A setting that needs a switch appears with it and goes with it, and its
+        // configured value survives while it is hidden.
+        let index_of = |key: &str| {
+            fields::FIELDS
+                .iter()
+                .position(|f| f.key == key)
+                .map(|index| FIELD_BASE + index)
+        };
+        let (follow, delay) = (
+            index_of("focus_follows_mouse").context("No focus-follows-mouse field")?,
+            index_of("focus_delay_ms").context("No focus delay field")?,
+        );
+        ensure!(
+            !window.state.borrow().controls.contains_key(&delay),
+            "The focus delay shows while focus follows mouse is off"
+        );
+        for on in [true, false] {
+            let switch = window.state.borrow().controls[&follow];
+            SendMessageW(switch, BM_CLICK, WPARAM(0), LPARAM(0));
+            SendMessageW(window.hwnd(), REBUILD, WPARAM(0), LPARAM(0));
+            let shown = window
+                .state
+                .borrow()
+                .controls
+                .get(&delay)
+                .map(|hwnd| text(*hwnd));
             ensure!(
-                window.state.borrow().page == page,
-                "Home configuration link did not navigate"
+                shown == on.then(|| "75".to_string()),
+                "The focus delay did not follow its switch (on={on}, shown={shown:?})"
             );
         }
+        ensure!(
+            !window.state.borrow().dirty(),
+            "Turning a switch on and off again left unsaved changes"
+        );
         window.page(1);
         window.field("inner_gaps", "27.5")?;
         for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
@@ -4526,4 +4673,50 @@ unsafe fn capture_by_printing(hwnd: HWND, path: &Path) -> Result<()> {
     ReleaseDC(hwnd, dc);
     ensure!(lines == h, "Own-window print capture failed");
     write_bmp(path, w, h, &pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_dependent_setting_follows_a_switch_in_its_own_group() {
+        let group = |key: &str| GROUPS.iter().position(|g| g.2.contains(&key));
+        for (setting, switch) in DEPENDS_ON {
+            assert!(
+                matches!(
+                    fields::FIELDS
+                        .iter()
+                        .find(|f| f.key == *switch)
+                        .map(|f| &f.kind),
+                    Some(FieldKind::Boolean)
+                ),
+                "{switch} is not a switch"
+            );
+            assert!(
+                fields::FIELDS.iter().any(|f| f.key == *setting),
+                "{setting} is not a setting"
+            );
+            // Same page and heading, right below the switch, so it appears in place.
+            let (at, keys) = (group(setting), group(switch));
+            assert!(
+                at.is_some() && at == keys,
+                "{setting} is not grouped with {switch}"
+            );
+            let keys = GROUPS[at.unwrap()].2;
+            let position = |key: &str| keys.iter().position(|k| *k == key);
+            assert!(
+                position(switch) < position(setting),
+                "{setting} comes before {switch}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrapped_row_grows_by_one_line_per_extra_line() {
+        assert_eq!(wrap_extra((1, 0)), 0);
+        assert_eq!(wrap_extra((1, 1)), 0);
+        assert_eq!(wrap_extra((1, 2)), 20);
+        assert_eq!(wrap_extra((2, 3)), 62);
+    }
 }
