@@ -939,6 +939,13 @@ impl BackendHandle {
         // an unmarked echo of a fullscreen window moved with its slot reads as the application
         // leaving fullscreen.
         self.mark_self_applied(hwnd);
+        // What wiri asked for tells its own echo apart from an application that changes its
+        // size class in the same moment (see `hooks::detect_size_class_change`).
+        let no_move_or_size = windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE.0
+            | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE.0;
+        if flags.0 & no_move_or_size == 0 {
+            hooks::note_own_frame(hwnd, rect);
+        }
 
         // SWP_NOCOPYBITS forces a full repaint of the client area instead of
         // bit-blitting old content — fixes black-content rendering on
