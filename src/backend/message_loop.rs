@@ -1158,6 +1158,7 @@ pub(crate) fn perform_action_on(
         | Action::WindowScreenshot
         | Action::ScreenshotWindow
         | Action::ShowKeyBindings
+        | Action::OpenSettings(_)
         | Action::ToggleKeyboardShortcutsInhibit => None,
         Action::CloseWindow => engine
             .write()
@@ -1822,6 +1823,13 @@ pub(crate) fn perform_action_on(
         }
         Action::ShowKeyBindings => {
             show_hotkey_overlay(engine);
+        }
+        Action::OpenSettings(page) => {
+            if let Err(error) = crate::settings::launch::open(*page, |hwnd| {
+                let _ = backend.activate_window(hwnd);
+            }) {
+                warn!(%error, "Could not open Wiri Settings; repair the installation");
+            }
         }
     }
 }

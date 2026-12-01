@@ -3565,6 +3565,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 app.layout()
             })
         }
+        // The manager asks an open Settings to show a page (the shortcut guide's
+        // "Open Wiri Settings", the `open-settings` action); draft values are kept.
+        super::launch::SHOW_PAGE => {
+            let page = wp.0;
+            if page < PAGES.len() && page != app.page {
+                app.capture();
+                app.page = page;
+                SendMessageW(app.nav, LB_SETCURSEL, WPARAM(page), LPARAM(0));
+                app.build_page()
+            } else {
+                Ok(())
+            }
+        }
         WM_VSCROLL => {
             let mut info = SCROLLINFO {
                 cbSize: std::mem::size_of::<SCROLLINFO>() as u32,

@@ -42,6 +42,12 @@ struct Session {
     work: Rect,
     scale: f64,
     opened: Instant,
+    /// The card's "Open Wiri Settings" hint in window pixels, for clicks.
+    settings_hint: Mutex<(i32, i32, i32, i32)>,
+}
+
+fn inside((l, t, r, b): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= l && x < r && y >= t && y < b
 }
 
 impl Session {
@@ -59,6 +65,7 @@ impl Session {
             return false;
         };
         self.pages.store(card.pages, Ordering::Relaxed);
+        *self.settings_hint.lock() = card.settings_hint;
         let x = self.work.loc.x + (self.work.size.w as i32 - card.width) / 2;
         let y = self.work.loc.y + (self.work.size.h as i32 - card.height) / 2;
         guide_paint::present_layered(hwnd, &card, x, y)
@@ -120,6 +127,7 @@ impl BindingsCheatsheet {
             work,
             scale,
             opened: Instant::now(),
+            settings_hint: Mutex::new((0, 0, 0, 0)),
         });
         *self.session.lock() = Some(session.clone());
         let failed = session.clone();
@@ -213,8 +221,27 @@ pub fn dismiss_on_key(vk: u32, down: bool) -> bool {
         CONSUMED[index].store(true, Ordering::Relaxed);
         return true;
     }
+    if vk == VK_S {
+        CONSUMED[index].store(true, Ordering::Relaxed);
+        open_settings();
+        return true;
+    }
     JUST_CLOSED_BY.store(vk, Ordering::Release);
     false
+}
+
+/// The key that opens Settings from the guide (the footer's "Open Wiri Settings  S").
+const VK_S: u32 = 0x53;
+
+/// Close the guide and open Settings on its shortcuts page (the S key or a click on the
+/// footer hint).  The manager's main loop does the opening, with its foreground rights.
+fn open_settings() {
+    if let Some(cs) = get_global_cheatsheet() {
+        cs.dismiss();
+    }
+    crate::input::dispatch::send(crate::input::Action::OpenSettings(Some(
+        crate::settings::launch::PAGE_SHORTCUTS,
+    )));
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -290,7 +317,9 @@ unsafe fn run(session: Arc<Session>) {
     RegisterClassExW(&wc); // Class already registered on later sessions.
     let w = session.work;
     let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        // Not WS_EX_TRANSPARENT: the card takes clicks ("Open Wiri Settings", or a click
+        // anywhere else on it closes it); fully transparent pixels still pass clicks on.
+        WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         PCWSTR(class.as_ptr()),
         // Accessible name and the live gates' identity; the card itself says
         // "Keyboard shortcuts".
@@ -351,7 +380,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SETCURSOR => {
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let over_link = GetCursorPos(&mut pt).is_ok()
+                && windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt).as_bool()
+                && inside(*s.settings_hint.lock(), pt.x, pt.y);
+            let cursor = if over_link { IDC_HAND } else { IDC_ARROW };
+            if let Ok(c) = LoadCursorW(None, cursor) {
+                SetCursor(c);
+            }
+            LRESULT(1)
+        }
+        WM_LBUTTONDOWN => LRESULT(0),
+        WM_LBUTTONUP => {
+            let (x, y) = (
+                (l.0 & 0xffff) as u16 as i16 as i32,
+                ((l.0 >> 16) & 0xffff) as u16 as i16 as i32,
+            );
+            if inside(*s.settings_hint.lock(), x, y) {
+                open_settings();
+            } else if let Some(cs) = get_global_cheatsheet() {
+                cs.dismiss();
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             s.closed.store(true, Ordering::Release);
             let _ = DestroyWindow(hwnd);

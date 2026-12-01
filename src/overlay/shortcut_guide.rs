@@ -324,6 +324,7 @@ const ENTRIES: &[Entry] = &[
     e(Group::Launch, Kind::One("Window screenshot")),
     // Wiri
     e(Group::Wiri, Kind::One("Show shortcut guide")),
+    e(Group::Wiri, Kind::One("Open Settings")),
     e(Group::Wiri, Kind::One("Pause Wiri shortcuts")),
     e(Group::Wiri, Kind::One("Reload config")),
     e(Group::Wiri, Kind::One("Quit Wiri")),
@@ -487,6 +488,7 @@ fn slot(action: &Action) -> Option<(usize, u32)> {
         A::ScreenshotWindow | A::WindowScreenshot => one("Window screenshot"),
 
         A::ShowKeyBindings => one("Show shortcut guide"),
+        A::OpenSettings(_) => one("Open Settings"),
         A::ToggleKeyboardShortcutsInhibit => one("Pause Wiri shortcuts"),
         A::System(crate::input::system_actions::SystemAction::LoadConfigFile(_)) => {
             one("Reload config")
