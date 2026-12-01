@@ -39,18 +39,34 @@ impl OverviewCamera {
 /// Empty workspaces are ordinary rows: niri's stack has one entry per workspace
 /// (`Monitor::workspaces_render_geo`, src/layout/monitor.rs:1467), so leaving them
 /// out would shift every neighbour.
+///
+/// With `depth` (wiri `depth { overview }`) rows away from the camera's row recede:
+/// smaller and dimmer ([`overview_geometry::workspace_rects_with_depth`]).
 pub(super) fn overview_workspace_stack(
     monitor: &crate::layout::Monitor,
     view: Rect,
     zoom: f64,
     render_index: f64,
+    depth: bool,
 ) -> Vec<OverviewWorkspace> {
     let ids = monitor.workspace_ids();
-    let rects = overview_geometry::workspace_rects(view, ids.len(), render_index, zoom);
+    let rows: Vec<(Rect, f64)> = if depth {
+        overview_geometry::workspace_rects_with_depth(view, ids.len(), render_index, zoom)
+    } else {
+        overview_geometry::workspace_rects(view, ids.len(), render_index, zoom)
+            .into_iter()
+            .map(|r| (r, 1.0))
+            .collect()
+    };
     ids.into_iter()
         .enumerate()
-        .zip(rects)
-        .filter_map(|((index, id), rect)| {
+        .zip(rows)
+        .filter_map(|((index, id), (rect, scale))| {
+            let opacity = if depth {
+                overview_geometry::depth_opacity(index as f64 - render_index)
+            } else {
+                1.0
+            };
             let ws = monitor.workspaces.get(&id)?;
             Some(OverviewWorkspace {
                 id,
@@ -62,12 +78,22 @@ pub(super) fn overview_workspace_stack(
                     .unwrap_or_else(|| format!("Workspace {}", index + 1)),
                 active: id == monitor.active_workspace,
                 rect,
+                depth_milli: (scale * 1000.0).round().clamp(1.0, 1000.0) as u16,
+                opacity: (opacity * 255.0).round().clamp(0.0, 255.0) as u8,
             })
         })
         .collect()
 }
 
 impl TilingEngine {
+    /// wiri `depth { overview }` for the workspaces of `output`.
+    fn overview_depth(&self, output: OutputId) -> bool {
+        self.active_workspace_config(output)
+            .effects
+            .depth
+            .overview()
+    }
+
     pub(super) fn overview_options(&self) -> crate::config::overview_config::OverviewConfig {
         let mut options = self
             .full_config
@@ -326,12 +352,19 @@ impl TilingEngine {
         let monitor_camera = self
             .unified_grid_for(output)
             .then(|| self.camera_offset(output));
-        let workspaces =
-            overview_workspace_stack(monitor, view, zoom, self.overview_camera.render_index);
+        let workspaces = overview_workspace_stack(
+            monitor,
+            view,
+            zoom,
+            self.overview_camera.render_index,
+            self.overview_depth(output),
+        );
         let mut positions = Vec::new();
         let mut clips = Vec::new();
         for entry in &workspaces {
             let (id, workspace_rect) = (entry.id, entry.rect);
+            // A receding row (depth) draws its strip at its own, smaller zoom.
+            let row_zoom = zoom * f64::from(entry.depth_milli) / 1000.0;
             let Some(ws) = monitor.workspaces.get(&id) else {
                 continue;
             };
@@ -370,7 +403,8 @@ impl TilingEngine {
             );
             let mut push = |wid: WindowId, rect: Rect, camera: i32| {
                 let panned = Rect::new(rect.loc.x - camera, rect.loc.y, rect.size.w, rect.size.h);
-                let screen = overview_geometry::zoom_tile(panned, workspace_rect, view_rect, zoom);
+                let screen =
+                    overview_geometry::zoom_tile(panned, workspace_rect, view_rect, row_zoom);
                 positions.push((wid, screen));
                 clips.push((wid, row_clip));
             };
@@ -416,6 +450,7 @@ impl TilingEngine {
             monitor.work_area,
             self.overview_zoom(),
             self.overview_camera.render_index,
+            self.overview_depth(output),
         )
         .into_iter()
         .find(|ws| point.y >= ws.rect.loc.y && point.y < ws.rect.bottom())
@@ -690,7 +725,7 @@ mod tests {
         let view = Rect::new(-1366, 0, 1366, 728);
         // niri computes the stack from the focused workspace's index (its
         // `workspace_render_idx`, src/layout/monitor.rs:1467); key 0 is the second row.
-        let stack = overview_workspace_stack(&m, view, 0.5, 1.0);
+        let stack = overview_workspace_stack(&m, view, 0.5, 1.0, false);
         // Visible order [5, 0, 2]; the active one (key 0) is centred on the view.
         assert_eq!(
             stack.iter().map(|w| w.id).collect::<Vec<_>>(),
@@ -725,7 +760,7 @@ mod tests {
         // The camera spans the monitor's whole work area (C2): a workspace's own insets
         // move its tiles inside its stack entry, never the entry itself.
         let view = e.monitors.get(&output).unwrap().work_area;
-        let stack = overview_workspace_stack(e.monitors.get(&output).unwrap(), view, 0.35, 0.0);
+        let stack = overview_workspace_stack(e.monitors.get(&output).unwrap(), view, 0.35, 0.0, false);
         assert_eq!(stack.len(), 2);
         // The host was handed exactly this stack, so paint, pointer and DnD agree.
         assert_eq!(sink.last_context().unwrap().workspaces, stack);
@@ -909,7 +944,7 @@ mod tests {
         }
         ws.scroll_offset.x = 500;
         let work_area = monitor.work_area;
-        let row = overview_workspace_stack(monitor, work_area, 0.5, 0.0)[0].rect;
+        let row = overview_workspace_stack(monitor, work_area, 0.5, 0.0, false)[0].rect;
         let (positions, clips) = engine.workspace_overview_scene(output);
         for id in [1000, 1004] {
             let id = WindowId::new(id);

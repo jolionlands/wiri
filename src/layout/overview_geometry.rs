@@ -126,6 +126,69 @@ pub fn workspace_rects(view: Rect, count: usize, render_index: f64, zoom: f64) -
         .collect()
 }
 
+/// wiri `depth { overview }`: workspace rows away from the current one recede.  A row
+/// `distance` rows away is drawn at this share of its size (1 for the current row).
+pub fn depth_scale(distance: f64) -> f64 {
+    let d = if distance.is_finite() {
+        distance.abs().min(3.0)
+    } else {
+        0.0
+    };
+    1.0 / (1.0 + DEPTH_STEP * d)
+}
+
+/// ... and at this share of its opacity.
+pub fn depth_opacity(distance: f64) -> f64 {
+    let d = if distance.is_finite() {
+        distance.abs().min(2.5)
+    } else {
+        0.0
+    };
+    1.0 - DEPTH_FADE * d
+}
+
+const DEPTH_STEP: f64 = 0.22;
+const DEPTH_FADE: f64 = 0.16;
+
+/// [`workspace_rects`] with depth: each row shrinks about its own centre by
+/// [`depth_scale`], and rows draw nearer the current one by `(1 + scale) / 2` as they
+/// recede, the way rows further away look closer together.  Returns each row with its
+/// scale.  The current row (the camera's fractional index) is unchanged.
+pub fn workspace_rects_with_depth(
+    view: Rect,
+    count: usize,
+    render_index: f64,
+    zoom: f64,
+) -> Vec<(Rect, f64)> {
+    let render_index = if render_index.is_finite() {
+        render_index
+    } else {
+        0.0
+    };
+    let centre_y = view.loc.y as f64 + view.size.h as f64 / 2.0;
+    workspace_rects(view, count, render_index, zoom)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            let s = depth_scale(idx as f64 - render_index);
+            let row_cy = r.loc.y as f64 + r.size.h as f64 / 2.0;
+            let cy = centre_y + (row_cy - centre_y) * (1.0 + s) / 2.0;
+            let cx = r.loc.x as f64 + r.size.w as f64 / 2.0;
+            let w = (r.size.w as f64 * s).round().max(1.0);
+            let h = (r.size.h as f64 * s).round().max(1.0);
+            (
+                Rect::new(
+                    (cx - w / 2.0).round() as i32,
+                    (cy - h / 2.0).round() as i32,
+                    w as u32,
+                    h as u32,
+                ),
+                s,
+            )
+        })
+        .collect()
+}
+
 /// The one per-workspace horizontal camera.
 ///
 /// Each workspace keeps its own endless strip and therefore its own view offset, so
@@ -192,6 +255,36 @@ pub fn zoom_tile(tile: Rect, workspace: Rect, view: Rect, zoom: f64) -> Rect {
 /// column that scrolls past the workspace edge is cut there, at any zoom.
 pub fn visible_tile(tile: Rect, workspace: Rect) -> Option<Rect> {
     intersect(tile, workspace)
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn rows_away_from_the_current_one_recede_without_overlapping() {
+        let view = Rect::new(0, 0, 1366, 728);
+        let flat = workspace_rects(view, 4, 1.0, 0.5);
+        let deep = workspace_rects_with_depth(view, 4, 1.0, 0.5);
+        // The current row is untouched.
+        assert_eq!(deep[1], (flat[1], 1.0));
+        // Neighbours are smaller, dimmer the further they are, and stay centred in x.
+        assert!(deep[0].1 < 1.0 && deep[2].1 == deep[0].1 && deep[3].1 < deep[2].1);
+        for (rect, _) in &deep {
+            let cx = rect.loc.x as i64 * 2 + rect.size.w as i64;
+            assert!((cx - flat[1].loc.x as i64 * 2 - flat[1].size.w as i64).abs() <= 2);
+        }
+        assert!(depth_opacity(2.0) < depth_opacity(1.0) && depth_opacity(0.0) == 1.0);
+        // Order and gaps survive: each row starts below the previous one's bottom.
+        for pair in deep.windows(2) {
+            assert!(pair[1].0.loc.y > pair[0].0.loc.y + pair[0].0.size.h as i32);
+        }
+        // A fractional index (mid-pan) keeps both neighbours partly deep.
+        let mid = workspace_rects_with_depth(view, 3, 0.5, 0.5);
+        assert_eq!(mid[0].1, mid[1].1);
+        assert!(mid[0].1 < 1.0);
+        assert_eq!(depth_scale(f64::NAN), 1.0);
+    }
 }
 
 #[cfg(test)]
