@@ -16,7 +16,7 @@ mod validation;
 
 pub use decode::{Decoded, MAX_INCLUDE_DEPTH};
 pub use effects::{
-    color_text, parse_css_color, Effects, EffectsPartial, GradientSpace, GradientStyle,
+    color_text, parse_css_color, DepthStyle, Effects, EffectsPartial, GradientSpace, GradientStyle,
     InsertHintStyle, PaintStyle, RingStyle, ShadowStyle, TabIndicatorStyle, TabPosition,
 };
 pub use error::{ConfigError, Result};

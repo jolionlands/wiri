@@ -9,8 +9,9 @@
 //! repeats and its release) is swallowed.  Pressing the guide's own chord again closes it
 //! and keeps it closed: its first modifier closes the guide, and the guide does not
 //! reopen until that modifier is released.  Auto-repeat of a key held since the guide
-//! opened neither closes it nor toggles it.  A click closes it; the wheel pages through a
-//! long guide.
+//! opened neither closes it nor toggles it.  S, or a click on the footer's "Open Wiri
+//! Settings", closes it and opens Settings on its shortcuts page; a click elsewhere on the
+//! card closes it; the wheel pages through a long guide.
 use crate::overlay::guide_paint::{self, Palette};
 use crate::overlay::shortcut_guide::Guide;
 use crate::settings::theme::{Appearance, Theme};
@@ -47,6 +48,12 @@ struct Session {
     work: Rect,
     scale: f64,
     opened: Instant,
+    /// The card's "Open Wiri Settings" hint in window pixels, for clicks.
+    settings_hint: Mutex<(i32, i32, i32, i32)>,
+}
+
+fn inside((l, t, r, b): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= l && x < r && y >= t && y < b
 }
 
 impl Session {
@@ -64,6 +71,7 @@ impl Session {
             return false;
         };
         self.pages.store(card.pages, Ordering::Relaxed);
+        *self.settings_hint.lock() = card.settings_hint;
         let x = self.work.loc.x + (self.work.size.w as i32 - card.width) / 2;
         let y = self.work.loc.y + (self.work.size.h as i32 - card.height) / 2;
         // The live gates compare screenshots of the card only: the soft shadow around it
@@ -138,6 +146,7 @@ impl BindingsCheatsheet {
             work,
             scale,
             opened: Instant::now(),
+            settings_hint: Mutex::new((0, 0, 0, 0)),
         });
         *self.session.lock() = Some(session.clone());
         let failed = session.clone();
@@ -242,7 +251,24 @@ pub fn dismiss_on_key(vk: u32, down: bool) -> bool {
     if is_modifier(vk) {
         REOPEN_BLOCKED_BY.store(vk, Ordering::Release);
     }
+    if vk == VK_S {
+        open_settings();
+    }
     true
+}
+
+/// The key that opens Settings from the guide (the footer's "Open Wiri Settings  S").
+const VK_S: u32 = 0x53;
+
+/// Close the guide and open Settings on its shortcuts page (the S key or a click on the
+/// footer hint).  The manager's main loop does the opening, with its foreground rights.
+fn open_settings() {
+    if let Some(cs) = get_global_cheatsheet() {
+        cs.dismiss();
+    }
+    crate::input::dispatch::send(crate::input::Action::OpenSettings(Some(
+        crate::settings::launch::PAGE_SHORTCUTS,
+    )));
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -318,7 +344,9 @@ unsafe fn run(session: Arc<Session>) {
     RegisterClassExW(&wc); // Class already registered on later sessions.
     let w = session.work;
     let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        // Not WS_EX_TRANSPARENT: the card takes clicks ("Open Wiri Settings", or a click
+        // anywhere else on it closes it); fully transparent pixels still pass clicks on.
+        WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         PCWSTR(class.as_ptr()),
         // Accessible name and the live gates' identity; the card itself says
         // "Keyboard shortcuts".
@@ -379,7 +407,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SETCURSOR => {
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let over_link = GetCursorPos(&mut pt).is_ok()
+                && windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt).as_bool()
+                && inside(*s.settings_hint.lock(), pt.x, pt.y);
+            let cursor = if over_link { IDC_HAND } else { IDC_ARROW };
+            if let Ok(c) = LoadCursorW(None, cursor) {
+                SetCursor(c);
+            }
+            LRESULT(1)
+        }
+        WM_LBUTTONDOWN => LRESULT(0),
+        WM_LBUTTONUP => {
+            let (x, y) = (
+                (l.0 & 0xffff) as u16 as i16 as i32,
+                ((l.0 >> 16) & 0xffff) as u16 as i16 as i32,
+            );
+            if inside(*s.settings_hint.lock(), x, y) {
+                open_settings();
+            } else if let Some(cs) = get_global_cheatsheet() {
+                cs.dismiss();
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             s.closed.store(true, Ordering::Release);
             let _ = DestroyWindow(hwnd);

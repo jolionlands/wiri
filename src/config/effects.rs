@@ -437,6 +437,47 @@ impl Default for ShadowStyle {
     }
 }
 
+/// wiri's `depth {}` (no niri equivalent): a 3D look.  Windows float above the desktop on
+/// soft shadows, the focused one higher; borders are lit from above; windows sink back while
+/// a workspace slides; in the overview, workspaces away from the current one recede.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepthStyle {
+    pub on: bool,
+    /// How high windows float: scales the shadows' size and drop (0.25-3).
+    pub lift: f64,
+    /// Borders and the focus ring lit from above (lighter at the top).
+    pub light_edge: bool,
+    /// Windows sink back and dim a little while a workspace slides (needs animations).
+    pub motion: bool,
+    /// Workspaces away from the current one are drawn smaller and dimmer in the overview.
+    pub overview: bool,
+}
+
+impl Default for DepthStyle {
+    /// Off unless the config turns it on: niri draws flat windows.
+    fn default() -> Self {
+        Self {
+            on: false,
+            lift: 1.0,
+            light_edge: true,
+            motion: true,
+            overview: true,
+        }
+    }
+}
+
+impl DepthStyle {
+    pub fn light_edge(&self) -> bool {
+        self.on && self.light_edge
+    }
+    pub fn motion(&self) -> bool {
+        self.on && self.motion
+    }
+    pub fn overview(&self) -> bool {
+        self.on && self.overview
+    }
+}
+
 /// niri's `insert-hint {}`: the translucent rectangle that shows where a window dropped now
 /// would go.
 #[derive(Debug, Clone, PartialEq)]
@@ -508,6 +549,8 @@ pub struct Effects {
     pub focus_ring: RingStyle,
     pub border: RingStyle,
     pub shadow: ShadowStyle,
+    /// wiri's `depth {}`: shadows, lit edges and motion depth.
+    pub depth: DepthStyle,
     pub insert_hint: InsertHintStyle,
     pub tab_indicator: TabIndicatorStyle,
     /// The corner radius the user asks windows to have (`border { radius N }`).  On
@@ -522,6 +565,7 @@ impl Default for Effects {
             focus_ring: RingStyle::focus_ring_default(),
             border: RingStyle::border_default(),
             shadow: ShadowStyle::default(),
+            depth: DepthStyle::default(),
             insert_hint: InsertHintStyle::default(),
             tab_indicator: TabIndicatorStyle::default(),
             corner_radius: None,
@@ -536,6 +580,7 @@ pub struct EffectsPartial {
     pub focus_ring: Option<RingStyle>,
     pub border: Option<RingStyle>,
     pub shadow: Option<ShadowStyle>,
+    pub depth: Option<DepthStyle>,
     pub insert_hint: Option<InsertHintStyle>,
     pub tab_indicator: Option<TabIndicatorStyle>,
     pub corner_radius: Option<u32>,
@@ -553,6 +598,9 @@ impl EffectsPartial {
         }
         if let Some(v) = &self.shadow {
             out.shadow = v.clone();
+        }
+        if let Some(v) = &self.depth {
+            out.depth = v.clone();
         }
         if let Some(v) = &self.insert_hint {
             out.insert_hint = v.clone();
@@ -573,6 +621,7 @@ impl EffectsPartial {
             focus_ring: Some(base.focus_ring.clone()),
             border: Some(base.border.clone()),
             shadow: Some(base.shadow.clone()),
+            depth: Some(base.depth.clone()),
             insert_hint: Some(base.insert_hint.clone()),
             tab_indicator: Some(base.tab_indicator.clone()),
             corner_radius: base.corner_radius,

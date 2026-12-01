@@ -37,6 +37,13 @@ input {
     //     scroll-speed 1.0
     // }
 
+    // Touchpad swipes (wiri reads the precision touchpad itself): three fingers left or
+    // right scroll the view, up or down switch workspace; four fingers up or down open and
+    // close the overview.  Windows' own three- and four-finger swipes fire as well, so set
+    // them to "Nothing" first (Settings > Bluetooth & devices > Touchpad).  `off` inside
+    // the block turns the swipes off again; the touchpad itself keeps working.
+    // touchpad { }
+
     // niri: the window under the pointer gets the keyboard focus.  `focus-delay-ms` is wiri's own.
     // focus-follows-mouse
     // focus-delay-ms 150
@@ -78,11 +85,22 @@ layout {
         // gap 6                // gap between window edge and ring (px)
     }
     shadow {
-        off                     // `on` lets DWM drop a soft shadow under tiled windows
+        off                     // `on` draws a soft shadow under every window (wiri paints it)
         // softness 20          // niri's name for the blur radius
         // spread 0
         // offset x=0 y=5
         // color "#00000070"
+    }
+    // 3D depth (a wiri extension): every window floats on a soft shadow and the focused one
+    // floats higher, borders are lit from above, windows sink back while a workspace slides
+    // (with animations on), and in the overview the workspaces away from the current one
+    // recede.  With a `shadow {}` turned on, that shadow is the look of the other windows.
+    depth {
+        on                      // `off` for flat windows, as niri draws them
+        // lift 1.0             // how high windows float, 0.25-3
+        // light-edge false     // keep borders one flat colour
+        // motion false         // no sinking while a workspace slides
+        // overview false       // flat workspaces in the overview
     }
 
     // Column width mode: "proportional" (the columns share the screen) or
@@ -276,6 +294,20 @@ binds {
     Mod+Space  { toggle-overview; }
     Escape     { toggle-overview; }
     Mod+O      { overview-select; }
+
+    // The mouse wheel (niri's defaults, also built in with `extend-defaults`): Mod+wheel
+    // switches workspace, one step per flick (cooldown-ms); Mod+Shift+wheel or a sideways
+    // wheel moves the focus between columns.  Mod+middle-drag always moves the view.
+    Mod+WheelScrollDown cooldown-ms=150 { focus-workspace-down; }
+    Mod+WheelScrollUp   cooldown-ms=150 { focus-workspace-up; }
+    Mod+WheelScrollRight      { focus-column-right; }
+    Mod+WheelScrollLeft       { focus-column-left; }
+    Mod+Shift+WheelScrollDown { focus-column-right; }
+    Mod+Shift+WheelScrollUp   { focus-column-left; }
+
+    // Wiri Settings: the shortcut guide's S key opens it on the shortcuts page.  A key of
+    // your own can too (pages: home, layout, shortcuts, applications, displays, diagnostics).
+    // Mod+F1 { open-settings "shortcuts"; }
 
     // Screenshot: capture the full virtual desktop to a BMP file under
     // %USERPROFILE%\Pictures\wiri-<timestamp>.bmp (falls back to the

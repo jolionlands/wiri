@@ -324,6 +324,7 @@ const ENTRIES: &[Entry] = &[
     e(Group::Launch, Kind::One("Window screenshot")),
     // Wiri
     e(Group::Wiri, Kind::One("Show shortcut guide")),
+    e(Group::Wiri, Kind::One("Open Settings")),
     e(Group::Wiri, Kind::One("Pause Wiri shortcuts")),
     e(Group::Wiri, Kind::One("Reload config")),
     e(Group::Wiri, Kind::One("Quit Wiri")),
@@ -487,6 +488,7 @@ fn slot(action: &Action) -> Option<(usize, u32)> {
         A::ScreenshotWindow | A::WindowScreenshot => one("Window screenshot"),
 
         A::ShowKeyBindings => one("Show shortcut guide"),
+        A::OpenSettings(_) => one("Open Settings"),
         A::ToggleKeyboardShortcutsInhibit => one("Pause Wiri shortcuts"),
         A::System(crate::input::system_actions::SystemAction::LoadConfigFile(_)) => {
             one("Reload config")
@@ -499,8 +501,40 @@ fn slot(action: &Action) -> Option<(usize, u32)> {
 }
 
 /// The name a key cap shows for a Win32 virtual key.
+/// Pointer triggers ride through [`build`] as codes above every virtual key, so wheel
+/// binds group into rows exactly like keys do ([`pointer_section`]).
+const POINTER_CODE: u32 = 0x1_0000;
+
+fn pointer_code(trigger: crate::input::pointer::Trigger) -> u32 {
+    use crate::input::pointer::Trigger;
+    POINTER_CODE
+        + match trigger {
+            Trigger::Wheel(false, true) => 1,
+            Trigger::Wheel(false, false) => 2,
+            Trigger::Wheel(true, false) => 3,
+            Trigger::Wheel(true, true) => 4,
+            Trigger::Button(n) => 0x10 + u32::from(n),
+            Trigger::Stylus(n) => 0x20 + u32::from(n),
+        }
+}
+
 pub fn key_name(vk: u32) -> String {
     match vk {
+        v if v == POINTER_CODE + 1 => "Wheel ↑".into(),
+        v if v == POINTER_CODE + 2 => "Wheel ↓".into(),
+        v if v == POINTER_CODE + 3 => "Wheel ←".into(),
+        v if v == POINTER_CODE + 4 => "Wheel →".into(),
+        v if (POINTER_CODE + 0x10..POINTER_CODE + 0x20).contains(&v) => {
+            match v - POINTER_CODE - 0x10 {
+                0 => "Left click",
+                1 => "Right click",
+                2 => "Middle click",
+                3 => "Back button",
+                _ => "Forward button",
+            }
+            .into()
+        }
+        v if v > POINTER_CODE + 0x20 => format!("Pen button {}", v - POINTER_CODE - 0x20),
         0x25 => "←".into(),
         0x26 => "↑".into(),
         0x27 => "→".into(),
@@ -885,6 +919,96 @@ pub fn build(bindings: &[Binding], mod_mask: u32) -> Guide {
     }
 }
 
+/// The "Mouse and touchpad" section: the pointer binds in force (the built-in wheel
+/// defaults and the config's own, grouped like keys), the touchpad swipes when they are
+/// on, Mod+middle-drag and the overview hot corners.  `None` when there is nothing.
+pub fn pointer_section(config: &crate::config::Config) -> Option<Section> {
+    let mod_mask =
+        crate::input::mod_key_flags(&config.input.mod_key).unwrap_or(crate::input::DEFAULT_MOD_KEY);
+    let bindings: Vec<Binding> = crate::input::pointer::effective_binds(config)
+        .into_iter()
+        .map(|b| Binding {
+            modifiers: b.modifiers,
+            vk: pointer_code(b.trigger),
+            action: b.action,
+            title: b.title,
+        })
+        .collect();
+    let mut rows: Vec<Row> = build(&bindings, mod_mask)
+        .sections
+        .into_iter()
+        .flat_map(|s| s.rows)
+        .collect();
+    let gesture = |label: &str, mods: Vec<&'static str>, keys: &[&str]| Row {
+        label: label.to_string(),
+        runs: None,
+        chords: vec![Chord {
+            mods,
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        }],
+    };
+    // A gesture doing what a wheel row does joins that row ("or").
+    let add = |rows: &mut Vec<Row>, row: Row| match rows.iter_mut().find(|r| r.label == row.label) {
+        Some(existing) => existing.chords.extend(row.chords),
+        None => rows.push(row),
+    };
+    if config.input.touchpad_enabled {
+        add(
+            &mut rows,
+            gesture("Scroll the view", vec!["3 fingers"], &["←", "→"]),
+        );
+        add(
+            &mut rows,
+            gesture("Workspace up / down", vec!["3 fingers"], &["↑", "↓"]),
+        );
+        add(
+            &mut rows,
+            gesture("Overview", vec!["4 fingers"], &["↑", "↓"]),
+        );
+    }
+    // Mod+middle-drag always moves the view (niri's interactive view move).
+    rows.push(gesture(
+        "Drag the view",
+        chord_mods(mod_mask, mod_mask),
+        &["Middle drag"],
+    ));
+    let corners = config.gestures.hot_corners.enabled();
+    let names = ["Top-left", "Top-right", "Bottom-left", "Bottom-right"];
+    let corner_keys: Vec<&str> = corners
+        .iter()
+        .zip(names)
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    if !corner_keys.is_empty() {
+        let mut row = gesture("Overview (hot corner)", Vec::new(), &corner_keys);
+        row.chords[0].keys = corner_keys.iter().map(|k| format!("{k} corner")).collect();
+        rows.push(row);
+    }
+    (!rows.is_empty()).then_some(Section {
+        title: "Mouse and touchpad",
+        rows,
+    })
+}
+
+/// `guide` with the [`pointer_section`] of `config` after its key sections.
+pub fn with_pointer_section(mut guide: Guide, config: &crate::config::Config) -> Guide {
+    if let Some(section) = pointer_section(config) {
+        if guide.mod_keys.is_empty() {
+            let mod_mask = crate::input::mod_key_flags(&config.input.mod_key)
+                .unwrap_or(crate::input::DEFAULT_MOD_KEY);
+            if section
+                .rows
+                .iter()
+                .any(|r| r.chords.iter().any(|c| c.mods.contains(&"Mod")))
+            {
+                guide.mod_keys = mod_caps(mod_mask);
+            }
+        }
+        guide.sections.push(section);
+    }
+    guide
+}
+
 /// The few rows Home shows first: what people reach for most.
 pub fn essentials(guide: &Guide) -> Vec<Row> {
     [
@@ -916,6 +1040,44 @@ pub fn describe(action: &Action) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mouse_and_touchpad_section_lists_wheel_swipes_drag_and_corner() {
+        let config = crate::config::parse_kdl_config(
+            "binds { extend-defaults true; }\ninput { touchpad { } }",
+        )
+        .unwrap();
+        let section = pointer_section(&config).expect("a section");
+        assert_eq!(section.title, "Mouse and touchpad");
+        let row = |label: &str| {
+            section
+                .rows
+                .iter()
+                .find(|r| r.label == label)
+                .unwrap_or_else(|| panic!("no row {label}: {:?}", section.rows))
+        };
+        assert_eq!(
+            row("Workspace up / down").keys_text(),
+            "Mod+Wheel ↑ / Wheel ↓  or  3 fingers+↑ / ↓"
+        );
+        assert!(row("Focus left / right").keys_text().contains("Wheel ←"));
+        assert_eq!(row("Scroll the view").keys_text(), "3 fingers+← / →");
+        assert_eq!(row("Overview").keys_text(), "4 fingers+↑ / ↓");
+        assert_eq!(row("Drag the view").keys_text(), "Mod+Middle drag");
+        assert_eq!(row("Overview (hot corner)").keys_text(), "Top-left corner");
+        // Without the defaults or the touchpad only the always-on rows remain.
+        let bare = crate::config::parse_kdl_config(
+            "binds { extend-defaults false; }\ngestures { hot-corners { off; } }",
+        )
+        .unwrap();
+        let rows: Vec<String> = pointer_section(&bare)
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r.label.clone())
+            .collect();
+        assert_eq!(rows, ["Drag the view"]);
+    }
 
     #[test]
     fn single_actions_have_their_own_words() {

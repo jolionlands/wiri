@@ -2289,6 +2289,11 @@ impl Decoder {
                     self.decode_insert_hint(child, &mut style);
                     p.effects.insert_hint = Some(style);
                 }
+                "depth" => {
+                    let mut style = p.effects.depth.take().unwrap_or_default();
+                    self.decode_depth(child, &mut style);
+                    p.effects.depth = Some(style);
+                }
                 "tab-indicator" => {
                     let mut style = p.effects.tab_indicator.take().unwrap_or_default();
                     self.decode_tab_indicator(child, &mut style);
@@ -2504,6 +2509,7 @@ impl Decoder {
                         "border",
                         "focus-ring",
                         "shadow",
+                        "depth",
                         "inner-gaps",
                         "outer-gaps",
                         "border-width",
@@ -3834,6 +3840,26 @@ mod tests {
             clean("window-rule { opacity 0.5; }").window_rules[0].block_out_from,
             None
         );
+    }
+
+    #[test]
+    fn depth_reads_as_a_block_or_a_flag_and_stays_off_by_default() {
+        assert!(!clean("").layout.effects.depth.on);
+        let d = clean("layout { depth { lift 1.5; light-edge false; overview false; } }")
+            .layout
+            .effects
+            .depth;
+        assert!(d.on && d.motion && !d.light_edge && !d.overview);
+        assert_eq!(d.lift, 1.5);
+        assert!(clean("layout { depth on; }").layout.effects.depth.on);
+        assert!(!clean("layout { depth { off; } }").layout.effects.depth.on);
+        assert!(!clean("layout { depth false; }").layout.effects.depth.on);
+        let bad = load("layout { depth { lift 9; tilt 3; } }");
+        assert!(errors(&bad).iter().any(|e| e.contains("lift")));
+        assert!(warnings(&bad)
+            .iter()
+            .chain(errors(&bad).iter())
+            .any(|w| w.contains("tilt")));
     }
 
     #[test]

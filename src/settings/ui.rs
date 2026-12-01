@@ -131,12 +131,18 @@ const GROUPS: &[(usize, &str, &[&str])] = &[
     ),
     (1, "Border", &["border_width", "border_color_focused"]),
     (1, "Focus ring", &["focus_ring_width", "focus_ring_color"]),
+    (1, "Depth", &["depth_enabled", "depth_lift"]),
     (1, "Motion", &["animations_enabled", "animation_slowdown"]),
     (2, "Keyboard", &["mod_key", "show_startup_help"]),
     (
         2,
         "Mouse",
         &["focus_follows_mouse", "focus_delay_ms", "warp_on_focus"],
+    ),
+    (
+        2,
+        "Touchpad and gestures",
+        &["touchpad_gestures", "hot_corner"],
     ),
     (
         4,
@@ -1369,9 +1375,12 @@ impl App {
         self.guide = self.document.as_ref().map(|d| {
             let prefix = crate::input::mod_key_flags(&d.config.input.mod_key)
                 .unwrap_or(crate::input::DEFAULT_MOD_KEY);
-            shortcut_guide::build(
-                &crate::backend::message_loop::config_bindings(&d.config),
-                prefix,
+            shortcut_guide::with_pointer_section(
+                shortcut_guide::build(
+                    &crate::backend::message_loop::config_bindings(&d.config),
+                    prefix,
+                ),
+                &d.config,
             )
         });
         set_text(self.title, PAGES[self.page]);
@@ -3564,6 +3573,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 app.scroll = scroll;
                 app.layout()
             })
+        }
+        // The manager asks an open Settings to show a page (the shortcut guide's
+        // "Open Wiri Settings", the `open-settings` action); draft values are kept.
+        super::launch::SHOW_PAGE => {
+            let page = wp.0;
+            if page < PAGES.len() && page != app.page {
+                app.capture();
+                app.page = page;
+                SendMessageW(app.nav, LB_SETCURSEL, WPARAM(page), LPARAM(0));
+                app.build_page()
+            } else {
+                Ok(())
+            }
         }
         WM_VSCROLL => {
             let mut info = SCROLLINFO {
