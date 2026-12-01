@@ -761,6 +761,9 @@ pub struct Card {
     /// Where the footer's "Open Wiri Settings  S" sits, in bitmap pixels
     /// (left, top, right, bottom), padded for an easy click.
     pub settings_hint: (i32, i32, i32, i32),
+    /// From the bitmap edge to where every pixel is the opaque card (past the shadow and
+    /// the rounded corners): what screenshot comparisons should crop to.
+    pub opaque_inset: i32,
 }
 
 /// Render the guide card for a work area of `max_w` x `max_h` device pixels.
@@ -1062,6 +1065,7 @@ pub fn render_card(
             pages,
             margin: d.margin,
             settings_hint,
+            opaque_inset: d.margin + d.radius.ceil() as i32,
         })
     }
 }
@@ -1328,6 +1332,30 @@ pub fn card_bmp(card: &Card, backdrop: u32) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::overlay::shortcut_guide::{Chord, Row, Section};
+
+    #[test]
+    fn everything_inside_the_opaque_inset_is_the_card() {
+        let guide = Guide {
+            mod_keys: vec!["Ctrl", "Alt"],
+            sections: sections(&[3, 2]),
+        };
+        let palette = Palette::card(&crate::settings::theme::Theme::load(
+            crate::settings::theme::Appearance::Dark,
+        ));
+        let card = render_card(&guide, &palette, 1.0, 1366, 728, 0).expect("a card");
+        let i = card.opaque_inset;
+        assert!(i > card.margin && i < card.width / 4);
+        for y in i..card.height - i {
+            for x in i..card.width - i {
+                let alpha = card.pixels[(y * card.width + x) as usize] >> 24;
+                assert_eq!(alpha, 255, "({x}, {y}) inside the inset is not opaque");
+            }
+        }
+        // The shadow margin is translucent: what a screenshot of it shows depends on what is
+        // behind the window.
+        let corner = card.pixels[(2 * card.width + 2) as usize] >> 24;
+        assert!(corner < 255);
+    }
 
     fn sections(rows_per: &[usize]) -> Vec<Section> {
         rows_per
