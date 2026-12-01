@@ -82,18 +82,27 @@ pub(super) fn frame_specs(
         let focused = is_active_window && inputs.focus_monitor;
         let urgent = inputs.urgent.contains(&wid);
 
+        let lit = |paint: Paint| {
+            if fx.depth.light_edge() {
+                lit_from_above(paint)
+            } else {
+                paint
+            }
+        };
         let border = if !fx.border.off && band > 0 {
-            paint_for(&fx.border, urgent, focused, inputs.accent)
+            paint_for(&fx.border, urgent, focused, inputs.accent).map(lit)
         } else {
             None
         };
         let ring_width = crate::layout::metrics::ring_width_px(fx.focus_ring.width, scale);
         let ring = if !fx.focus_ring.off && ring_width > 0 && is_active_window {
-            paint_for(&fx.focus_ring, urgent, inputs.focus_monitor, inputs.accent)
+            paint_for(&fx.focus_ring, urgent, inputs.focus_monitor, inputs.accent).map(lit)
         } else {
             None
         };
-        let shadow = if fx.shadow.on {
+        let shadow = if fx.depth.on {
+            depth_shadow(&fx.shadow, &fx.depth, focused, scale)
+        } else if fx.shadow.on {
             shadow_of(&fx.shadow, focused, scale)
         } else {
             None
@@ -118,6 +127,61 @@ pub(super) fn frame_specs(
     }
     out.sort_by_key(|s| s.id.key);
     out
+}
+
+/// wiri's `depth {}`: every window floats on a soft shadow and the focused one floats higher
+/// (a larger, lower, darker shadow).  A configured `shadow {}` is the inactive look; without
+/// one, a built-in pair is used.  `lift` scales the softness and the drop.
+fn depth_shadow(
+    user: &crate::config::ShadowStyle,
+    depth: &crate::config::DepthStyle,
+    active: bool,
+    scale: f64,
+) -> Option<ShadowSpec> {
+    let mut style = if user.on {
+        user.clone()
+    } else {
+        crate::config::ShadowStyle {
+            on: true,
+            softness: 22.0,
+            spread: 0.0,
+            offset_x: 0.0,
+            offset_y: 6.0,
+            draw_behind_window: false,
+            color: "#000000a6".to_string(),
+            inactive_color: Some("#00000066".to_string()),
+        }
+    };
+    if active {
+        style.softness *= 1.7;
+        style.spread += 2.0;
+        style.offset_y = style.offset_y * 2.2 + 2.0;
+    }
+    let lift = depth.lift.clamp(0.25, 3.0);
+    style.softness *= lift;
+    style.offset_x *= lift;
+    style.offset_y *= lift;
+    shadow_of(&style, active, scale)
+}
+
+/// A solid border or ring lit from above: lighter at the top edge, a touch darker at the
+/// bottom.  Gradients the user configured are left as they are.
+fn lit_from_above(paint: Paint) -> Paint {
+    let Paint::Solid(c) = paint else {
+        return paint;
+    };
+    let toward = |c: Rgba, target: u8, t: f32| {
+        let mix = |v: u8| (v as f32 + (target as f32 - v as f32) * t).round() as u8;
+        Rgba::new(mix(c.r), mix(c.g), mix(c.b), c.a)
+    };
+    Paint::Gradient(crate::overlay::decor::gradient::Gradient {
+        from: toward(c, 255, 0.42),
+        to: toward(c, 0, 0.12),
+        angle: 180.0,
+        relative_to_view: false,
+        space: crate::config::effects::GradientSpace::Srgb,
+        hue: crate::config::effects::GradientHue::Shorter,
+    })
 }
 
 /// The shadow of a window on an output of `scale`: softness, spread and offsets are logical
@@ -588,6 +652,58 @@ mod tests {
             DecorContent::Frame(f) => f,
             other => panic!("expected a frame, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn depth_floats_every_window_and_lifts_the_focused_one_higher() {
+        let mut fx = Effects::default();
+        assert!(!fx.depth.on && !fx.shadow.on, "flat windows unless the config asks");
+        fx.depth.on = true;
+        let cfg = cfg_with(fx.clone());
+        let urgent = HashSet::new();
+        let specs = frame_specs(&inputs(&cfg, &urgent), &[tile(1, 8), tile(2, 424)]);
+        let by = |n: isize| frame_of(specs.iter().find(|s| s.id.key == n).unwrap());
+        let (calm, lifted) = (by(1).shadow.unwrap(), by(2).shadow.unwrap());
+        assert!(lifted.softness > calm.softness);
+        assert!(lifted.offset_y > calm.offset_y && calm.offset_y > 0.0);
+        assert!(lifted.color.a > calm.color.a);
+        // `lift` scales the drop; a configured shadow becomes the inactive look.
+        fx.depth.lift = 2.0;
+        fx.shadow.on = true;
+        fx.shadow.offset_y = 4.0;
+        let cfg = cfg_with(fx);
+        let specs = frame_specs(&inputs(&cfg, &urgent), &[tile(1, 8), tile(2, 424)]);
+        let by = |n: isize| frame_of(specs.iter().find(|s| s.id.key == n).unwrap());
+        assert_eq!(by(1).shadow.unwrap().offset_y, 8.0);
+        // Metrics are projected to whole device pixels.
+        assert_eq!(by(2).shadow.unwrap().offset_y, ((4.0 * 2.2 + 2.0) * 2.0f32).round());
+    }
+
+    #[test]
+    fn depth_lights_solid_edges_from_above_and_leaves_gradients_alone() {
+        let mut fx = Effects::default();
+        fx.depth.on = true;
+        let cfg = cfg_with(fx.clone());
+        let urgent = HashSet::new();
+        let specs = frame_specs(&inputs(&cfg, &urgent), &[tile(2, 424)]);
+        let f = frame_of(&specs[0]);
+        let Some(Paint::Solid(base)) = paint_of(&cfg.effects.border.active, None) else {
+            panic!("the default border is solid");
+        };
+        match f.border {
+            Some(Paint::Gradient(g)) => {
+                assert_eq!(g.angle, 180.0, "top to bottom");
+                assert!(g.from.r >= base.r && g.from.g > base.g && g.from.b > base.b);
+                assert!(g.to.g < base.g);
+            }
+            other => panic!("expected a lit border, got {:?}", other),
+        }
+        assert!(matches!(f.ring, Some(Paint::Gradient(_))));
+        // `light-edge false` keeps the configured colour.
+        fx.depth.light_edge = false;
+        let cfg = cfg_with(fx);
+        let specs = frame_specs(&inputs(&cfg, &urgent), &[tile(2, 424)]);
+        assert_eq!(frame_of(&specs[0]).border, Some(Paint::Solid(base)));
     }
 
     #[test]

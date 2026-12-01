@@ -7,8 +7,8 @@
 
 use super::{norm, Decoder};
 use crate::config::effects::{
-    color_text, GradientHue, GradientSpace, GradientStyle, InsertHintStyle, PaintStyle, RingStyle,
-    ShadowStyle, TabIndicatorStyle, TabPosition,
+    color_text, DepthStyle, GradientHue, GradientSpace, GradientStyle, InsertHintStyle, PaintStyle,
+    RingStyle, ShadowStyle, TabIndicatorStyle, TabPosition,
 };
 use crate::config::kdl::{Node, Pos};
 use crate::config::types::LayoutConfigPartial;
@@ -423,6 +423,68 @@ impl Decoder {
     }
 
     /// `insert-hint { off; color "#ffc87f80"; gradient from=... to=... }`.
+    /// wiri's `depth { on; lift 1.0; light-edge true; motion true; overview true }`, or the
+    /// flag form `depth on` / `depth false`.
+    pub(super) fn decode_depth(&mut self, node: &Node, style: &mut DepthStyle) {
+        if node.children.is_none() {
+            let on = match node.args.first().map(|a| &a.scalar) {
+                Some(crate::config::kdl::Scalar::Str { text, .. })
+                    if matches!(text.as_str(), "on" | "off") =>
+                {
+                    Some(text == "on")
+                }
+                _ => self.flag(node),
+            };
+            if let Some(on) = on {
+                style.on = on;
+            }
+            return;
+        }
+        self.section(node);
+        // A `depth {}` block turns depth on unless it says `off`.
+        style.on = true;
+        for c in node.kids() {
+            let key = norm(&c.name);
+            match key.as_str() {
+                "on" => {
+                    if let Some(v) = self.flag(c) {
+                        style.on = v;
+                    }
+                }
+                "off" => {
+                    if let Some(v) = self.flag(c) {
+                        style.on = !v;
+                    }
+                }
+                "lift" => {
+                    if let Some(v) = self.arg_number(c, 0.25, 3.0) {
+                        style.lift = v;
+                    }
+                }
+                "light-edge" => {
+                    if let Some(v) = self.flag(c) {
+                        style.light_edge = v;
+                    }
+                }
+                "motion" => {
+                    if let Some(v) = self.flag(c) {
+                        style.motion = v;
+                    }
+                }
+                "overview" => {
+                    if let Some(v) = self.flag(c) {
+                        style.overview = v;
+                    }
+                }
+                _ => self.unknown(
+                    c,
+                    "'depth'",
+                    &["on", "off", "lift", "light-edge", "motion", "overview"],
+                ),
+            }
+        }
+    }
+
     pub(super) fn decode_insert_hint(&mut self, node: &Node, style: &mut InsertHintStyle) {
         self.section(node);
         for c in node.kids() {
