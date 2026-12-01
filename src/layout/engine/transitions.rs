@@ -75,7 +75,14 @@ impl TilingEngine {
         self.transitions.next = self.transitions.next.wrapping_add(1);
         let id = self.transitions.next;
         let windows = tiles.iter().map(|t| WindowId::new(t.source)).collect();
-        if !compositor::start(Scene { id, effect, tiles }) {
+        let depth = effect == Effect::Workspace
+            && self.active_workspace_config(output).effects.depth.motion();
+        if !compositor::start(Scene {
+            id,
+            effect,
+            tiles,
+            depth,
+        }) {
             return false;
         }
         self.transitions.active.insert(

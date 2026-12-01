@@ -2,5 +2,6 @@
 pub mod controller;
 pub mod document;
 pub mod fields;
+pub mod launch;
 pub mod theme;
 pub mod ui;

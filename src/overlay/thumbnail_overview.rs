@@ -33,6 +33,31 @@ pub struct OverviewWorkspace {
     pub label: String,
     pub rect: Rect,
     pub active: bool,
+    /// `depth { overview }`: the row's size relative to the overview zoom, in thousandths
+    /// (1000: flat), and its opacity (255: flat).
+    pub depth_milli: u16,
+    pub opacity: u8,
+}
+
+/// The opacity of a thumbnail cropped to `clip`: that of the workspace row it belongs to
+/// (`depth { overview }` dims rows away from the current one), else fully opaque.
+pub(crate) fn row_opacity(workspaces: &[OverviewWorkspace], clip: Option<Rect>) -> u8 {
+    clip.and_then(|clip| {
+        workspaces
+            .iter()
+            .find(|ws| ws.rect.loc.y == clip.loc.y && ws.rect.size.h == clip.size.h)
+    })
+    .map_or(255, |ws| ws.opacity)
+}
+
+/// `color` (0x00BBGGRR) shown at `opacity` over `under`: GDI fills have no alpha.
+pub(crate) fn blend_colorref(color: u32, under: u32, opacity: u8) -> u32 {
+    let t = opacity as u32;
+    let ch = |shift: u32| {
+        let (a, b) = ((color >> shift) & 0xff, (under >> shift) & 0xff);
+        ((a * t + b * (255 - t) + 127) / 255) << shift
+    };
+    ch(16) | ch(8) | ch(0)
 }
 
 #[cfg(test)]
@@ -45,6 +70,8 @@ impl OverviewWorkspace {
             label: format!("Workspace {id}"),
             rect,
             active,
+            depth_milli: 1000,
+            opacity: 255,
         }
     }
 }
@@ -622,7 +649,13 @@ mod win {
                         | DWM_TNP_SOURCECLIENTAREAONLY;
                     props.rcDestination = native_rect(dst);
                     props.rcSource = native_rect(src);
-                    props.opacity = 255;
+                    props.opacity = super::row_opacity(
+                        self.scene
+                            .context
+                            .as_ref()
+                            .map_or(&[][..], |c| &c.workspaces[..]),
+                        tile.clip,
+                    );
                     props.fVisible = BOOL(1);
                     props.fSourceClientAreaOnly = BOOL(0);
                 }
@@ -752,7 +785,11 @@ mod win {
                 let _ = SetTextColor(dc, COLORREF(0x00df_d8d0));
                 for ws in &context.workspaces {
                     let r = local(ws.rect, self.bounds);
-                    fill(dc, r, WORKSPACE);
+                    fill(
+                        dc,
+                        r,
+                        super::blend_colorref(WORKSPACE, BACKDROP, ws.opacity),
+                    );
                     ring(dc, r, if ws.active { HOVER } else { BACKDROP }, 1);
                     let caption =
                         workspace_caption(r, previous_bottom, metrics.tmHeight.max(1) as u32);
@@ -1133,6 +1170,23 @@ pub use win::DwmThumbnailOverview;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbnail_takes_its_rows_depth_opacity() {
+        let mut far = OverviewWorkspace::new(1, Rect::new(100, 500, 600, 300), false);
+        far.opacity = 200;
+        let near = OverviewWorkspace::new(0, Rect::new(80, 100, 640, 360), true);
+        let rows = [near, far];
+        assert_eq!(row_opacity(&rows, Some(Rect::new(0, 500, 1366, 300))), 200);
+        assert_eq!(row_opacity(&rows, Some(Rect::new(0, 100, 1366, 360))), 255);
+        assert_eq!(row_opacity(&rows, None), 255);
+        assert_eq!(row_opacity(&[], Some(Rect::new(0, 500, 1366, 300))), 255);
+        assert_eq!(blend_colorref(0x0036_2b24, 0x0018_1210, 255), 0x0036_2b24);
+        assert_eq!(blend_colorref(0x0036_2b24, 0x0018_1210, 0), 0x0018_1210);
+        let half = blend_colorref(0x00ff_0000, 0x0000_00ff, 128);
+        assert_eq!((half >> 16) & 0xff, 128);
+        assert_eq!(half & 0xff, 127);
+    }
     fn context() -> OverviewContext {
         OverviewContext {
             bounds: Rect::new(-1920, 0, 1920, 1080),
