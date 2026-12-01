@@ -1158,6 +1158,7 @@ pub(crate) fn perform_action_on(
         | Action::WindowScreenshot
         | Action::ScreenshotWindow
         | Action::ShowKeyBindings
+        | Action::OpenSettings(_)
         | Action::ToggleKeyboardShortcutsInhibit => None,
         Action::CloseWindow => engine
             .write()
@@ -1823,6 +1824,13 @@ pub(crate) fn perform_action_on(
         Action::ShowKeyBindings => {
             show_hotkey_overlay(engine);
         }
+        Action::OpenSettings(page) => {
+            if let Err(error) = crate::settings::launch::open(*page, |hwnd| {
+                let _ = backend.activate_window(hwnd);
+            }) {
+                warn!(%error, "Could not open Wiri Settings; repair the installation");
+            }
+        }
     }
 }
 
@@ -1861,11 +1869,17 @@ pub fn show_hotkey_overlay(engine: &Arc<parking_lot::RwLock<TilingEngine>>) -> u
         })
         .collect();
     let guide = crate::overlay::shortcut_guide::build(&bindings, prefix);
+    // The live gates read this count: the key rows.  The mouse and touchpad section
+    // (wheel binds, swipes, middle-drag, hot corners) follows them on the card.
     let count = guide.row_count();
     info!(
         "ShowKeyBindings: toggling cheatsheet with {} rows (hide-not-bound {})",
         count, hide_not_bound
     );
+    let guide = match engine.read().full_config() {
+        Some(config) => crate::overlay::shortcut_guide::with_pointer_section(guide, config),
+        None => guide,
+    };
     let was_visible = cs.is_visible();
     cs.toggle(guide);
     // niri announces the hotkey list when it opens (not when it closes).

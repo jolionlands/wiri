@@ -25,6 +25,30 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   action, and each repeat hid every window of the workspace and showed it again; a slide to
   that workspace that is still playing is now left alone.
 
+### 3D depth, wheel and touchpad navigation, Settings from the guide (2026-11-30)
+
+- **3D depth** (`layout { depth { ... } }`, a wiri extension; the shipped config turns it on,
+  wiri's built-in default stays flat like niri). Every window floats on a soft shadow and the
+  focused one floats higher; solid borders and the focus ring are lit from above; with
+  animations on, the windows of a sliding workspace sink back toward the middle of the screen
+  and dim, deepest halfway; in the overview, workspaces away from the current one are smaller
+  and dimmer. `lift 0.25-3` sets how high windows float, and `light-edge`, `motion` and
+  `overview` switch the parts off. A configured `shadow {}` becomes the look of the other
+  windows. Settings has **3D depth** and **Depth height** under Layout > Depth.
+- **Wheel navigation.** With `extend-defaults`, Mod+wheel switches workspace (one step per
+  flick) and Mod+Shift+wheel or a sideways wheel moves the focus between columns, as in niri's
+  default config. The shipped config writes them out; a config bind on the same trigger wins.
+- **Touchpad.** Settings has **Touchpad swipes** (three fingers scroll the view and switch
+  workspace, four open and close the overview; Windows' own swipes must be set to Nothing) and
+  **Overview hot corner** under Input & shortcuts > Touchpad and gestures.
+- **The guide lists the mouse and touchpad too:** a "Mouse and touchpad" section with the wheel
+  binds, the swipes when they are on, Mod+middle-drag and the hot corners.
+- **Open Settings from the guide.** The footer says "Open Wiri Settings  S": press S or click
+  it to close the guide and open Settings on its shortcuts page. A click anywhere else on the
+  card closes it. New action `open-settings [page]` (home, layout, shortcuts, applications,
+  displays, diagnostics) brings an open Settings window forward on that page or starts one;
+  the tray's Settings item uses it, so it no longer opens a second copy.
+
 ### Keyboard shortcuts guide, one keymap and a calmer Settings (2026-11-30)
 
 - **Shortcut guide.** `Mod+Shift+/` now shows every bound key, grouped by what it does

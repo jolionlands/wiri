@@ -276,7 +276,8 @@ niri's `touchpad`, `trackpoint`, `trackball`, `tablet`, `xkb`, `track-layout`, `
 | `struts { left N; right N; top N; bottom N }` | room kept free for a bar, in pixels (negative values count as 0) |
 | `border { width N; active-color "#rrggbb"; inactive-color; urgent-color; off; radius N }` | `width 0` or `off` turns it off; `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `accent` |
 | `focus-ring { width N; active-color; inactive-color; gap N; off }` | |
-| `shadow { on; softness N; spread N; offset x= y=; color }` | DWM draws the shadow |
+| `shadow { on; softness N; spread N; offset x= y=; color; inactive-color; draw-behind-window }` | wiri paints the shadow on its own overlay layer |
+| `depth { on; lift N; light-edge false; motion false; overview false }` | **wiri extension.** 3D depth: every window floats on a soft shadow and the focused one higher (`lift` 0.25-3 scales it); solid borders and the focus ring are lit from above; windows sink back while a workspace slides (animations on); overview rows away from the current one recede. A `depth {}` block turns it on unless it says `off`; `depth on` / `depth false` work as flags. Off by default; the generated config turns it on |
 | `column-width N`, `column-width-mode "proportional"` or `"fixed"`, `max-visible-columns N`, `scroll-step N` | wiri's column sizing |
 | `dim-unfocused 0.92`, `strip-frame`, `snap-on-drag`, `snap-threshold-px N`, `smart-borders`, `status-bar` | |
 | `hide-method "hide"` or `"cloak"` | how the windows of other workspaces are hidden |
@@ -321,6 +322,10 @@ invalid title is shown as the whole original string and warned about once at loa
 row), `allow-when-locked=` and `allow-inhibiting=` (accepted: Windows never
 delivers hotkeys to a locked session, and wiri has no shortcut inhibition).  Action properties of
 niri (`focus=false`, `show-pointer=false`, `skip-confirmation=true`) are accepted.
+
+`open-settings` (a wiri extension) opens Wiri Settings, or brings an open one forward, optionally on a
+page: `open-settings "shortcuts"` (home, layout, shortcuts, applications, displays, diagnostics). The
+shortcut guide's S key does the same for the shortcuts page.
 
 The older line form still works: `Ctrl+Alt+Left focus-column-left`, `Ctrl+Alt+1 switch-workspace 1`,
 `Mod+Shift+T spawn "wt.exe"`.  Like niri, a `binds {}` section replaces the built-in defaults: an omitted or empty block binds nothing.
@@ -427,7 +432,14 @@ holding only `hot-corners` does not.
 
 With `input { touchpad { } }` (a Precision Touchpad; set Windows' own three- and four-finger
 Swipes to Nothing first) three fingers move the view or switch workspace and a four-finger swipe up
-or down opens or closes the overview.
+or down opens or closes the overview. `touchpad { off }` clears that opt-in again; the touchpad itself
+keeps working. Settings switches it under Input & shortcuts > Touchpad and gestures.
+
+With `extend-defaults`, wiri also binds the wheel as niri's default config does:
+`Mod+WheelScrollDown` / `Up` (with `cooldown-ms=150`) switch workspace, `Mod+WheelScrollRight` /
+`Left` and `Mod+Shift+WheelScrollDown` / `Up` move the focus between columns. A config bind on the
+same trigger replaces the default. Mod+middle-drag always moves the view. The shortcut guide lists
+all of these in its "Mouse and touchpad" section.
 
 ### Programs to start
 

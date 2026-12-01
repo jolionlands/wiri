@@ -593,6 +593,7 @@ async fn run() -> Result<()> {
     let (system_reload_tx, mut system_reload_rx) = tokio::sync::mpsc::unbounded_channel();
     wiri::input::system_actions::set_reload_sender(system_reload_tx);
     ipc_server.set_config_path(config_path.clone());
+    wiri::settings::launch::set_config_path(config_path.clone());
     let ipc_server = Arc::new(ipc_server);
     let ipc_server_clone = ipc_server.clone();
     tokio::spawn(async move {
@@ -991,6 +992,7 @@ async fn run() -> Result<()> {
                 if reload.from_disk(&system) {
                     if reload.config_path != previous {
                         ipc_server.set_config_path(reload.config_path.clone());
+                        wiri::settings::launch::set_config_path(reload.config_path.clone());
                         config_loader.stop_watching();
                         config_loader = ConfigLoader::new(reload.config_path.clone());
                         config_reload_rx = config_loader.subscribe();
@@ -1057,17 +1059,10 @@ async fn run() -> Result<()> {
                     }
                 }
                 TrayAction::Settings => {
-                    use std::os::windows::process::CommandExt;
-                    let result = wiri::settings::controller::companion_path("wiri-settings.exe")
-                        .and_then(|path| {
-                            std::process::Command::new(path)
-                                .arg("--config")
-                                .arg(&reload.config_path)
-                                .creation_flags(0x08000000)
-                                .spawn()
-                                .map(|_| ())
-                                .map_err(Into::into)
-                        });
+                    // An open Settings comes forward as it is; otherwise one starts.
+                    let result = wiri::settings::launch::open(None, |hwnd| {
+                        let _ = handle.activate_window(hwnd);
+                    });
                     if let Err(error) = result {
                         warn!(%error, "Could not open Wiri Settings; repair the installation");
                     }
