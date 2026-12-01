@@ -29,6 +29,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Window property: pixels from the window edge to the opaque card (see `Card::opaque_inset`).
+const OPAQUE_INSET_PROP: PCWSTR = windows::core::w!("WiriGuideOpaqueInset");
+
 /// Ask the guide's thread to repaint the current page.
 const WM_GUIDE_PAGE: u32 = WM_APP + 0x47;
 /// A second toggle this soon after opening is the opening chord's key repeat.
@@ -63,6 +66,13 @@ impl Session {
         self.pages.store(card.pages, Ordering::Relaxed);
         let x = self.work.loc.x + (self.work.size.w as i32 - card.width) / 2;
         let y = self.work.loc.y + (self.work.size.h as i32 - card.height) / 2;
+        // The live gates compare screenshots of the card only: the soft shadow around it
+        // shows whatever is behind the window.
+        let _ = SetPropW(
+            hwnd,
+            OPAQUE_INSET_PROP,
+            windows::Win32::Foundation::HANDLE(card.opaque_inset as isize as *mut _),
+        );
         guide_paint::present_layered(hwnd, &card, x, y)
     }
 }
@@ -376,6 +386,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = RemovePropW(hwnd, OPAQUE_INSET_PROP);
             s.hwnd.store(0, Ordering::Release);
             PostQuitMessage(0);
             LRESULT(0)
