@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Shortcuts follow the config (2026-12-01)
+
+- **Settings shows shortcuts with the Mod key you just picked.** Changing the Mod key updates
+  Home's everyday shortcuts, the full list and the "Mod is ..." note at once, before you
+  save. Shortcuts you add show in the lists right away too.
+- **Settings picks up changes made outside it.** When you come back to Settings after editing
+  the config file somewhere else, every page shows the file as it is now. If you have unsaved
+  changes, nothing is thrown away: the status line says the file changed, and Revert loads it.
+- **Your config's own word for a choice stays in the list.** A Mod key written as, say,
+  `"Meta"` used to vanish from the list once you picked something else, so you could not pick
+  it back.
+
 ### Settings and tray menu fixes (2026-12-01)
 
 - **Cards keep one width on every page.** The scroll bar used to take its width from the
