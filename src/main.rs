@@ -1091,9 +1091,10 @@ async fn run() -> Result<()> {
                     }
                 }
                 TrayAction::About => {
+                    // Shown inline by SystemIntegration; kept for an exhaustive match.
                     info!(
-                        "wiri {} — https://github.com/ (set repo on publish)",
-                        env!("CARGO_PKG_VERSION"),
+                        "wiri {} https://github.com/jolionlands/wiri",
+                        env!("CARGO_PKG_VERSION")
                     );
                 }
                 TrayAction::FocusPrevious => {
@@ -1109,11 +1110,22 @@ async fn run() -> Result<()> {
                     info!("Tray: screenshot — handled inline by SystemIntegration");
                 }
                 TrayAction::CaptureWindow => {
-                    // Same pattern as Screenshot: SystemIntegration handles
-                    // window-capture inline (continues the loop, never
-                    // surfaces this variant).  Arm is here only for
-                    // exhaustive-match coverage.
-                    info!("Tray: window-capture — handled inline by SystemIntegration");
+                    // The window Wiri has focused.  Not the foreground window: clicking
+                    // the tray icon made the taskbar the foreground.
+                    let focused = engine.read().focused_window_hwnd();
+                    let result = match focused {
+                        Some(hwnd) => wiri::hooks::capture_focused_window_to_pictures(hwnd),
+                        None => Err(anyhow::anyhow!("No focused window to capture.")),
+                    };
+                    match result {
+                        Ok(path) => info!("Tray: window capture saved to {}", path),
+                        Err(error) => {
+                            warn!("Tray: window capture failed: {}", error);
+                            let _ = system
+                                .tray_icon()
+                                .show_balloon("Wiri: capture failed", &error.to_string());
+                        }
+                    }
                 }
             }
         }

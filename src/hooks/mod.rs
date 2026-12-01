@@ -46,33 +46,24 @@ impl SystemIntegration {
     /// Poll for tray actions and return them.
     /// Call this from the main event loop.
     ///
-    /// Self-contained tray actions (About) are handled inline
-    /// here and never returned to the caller — that keeps main.rs's match
-    /// arms unchanged when new menu items are added.  Caller-relevant
-    /// actions (ShowHide, ReloadConfig, FocusPrevious, Quit) are forwarded
-    /// upward so the engine can act on them.
+    /// Self-contained tray actions (About, Screenshot) are handled inline here
+    /// and never returned to the caller.  Actions that need the engine
+    /// (ShowHide, FocusPrevious, CaptureWindow, ReloadConfig, Quit, ...) are
+    /// forwarded upward so it can act on them.
     pub fn poll_tray_action(&mut self) -> Option<TrayAction> {
         loop {
             let action = self.tray.try_recv_action()?;
             match action {
                 TrayAction::About => {
                     let _ = self.tray.show_balloon(
-                        "wiri",
+                        "Wiri",
                         &format!(
-                            "{}\nScrollable-tiling window manager for Windows.\n\
-                             https://github.com/wiri-wm/wiri",
+                            "Version {}\nA scrollable tiling window manager for Windows.\n\
+                             https://github.com/jolionlands/wiri",
                             env!("CARGO_PKG_VERSION"),
                         ),
                     );
                     continue;
-                }
-                TrayAction::FocusPrevious => {
-                    // Forward as ShowHide for now — main.rs's existing handler
-                    // already triggers focus-previous-style behaviour via the
-                    // engine when ShowHide is received in a "shown" state.
-                    // When Agent A's main.rs is updated we can return
-                    // TrayAction::FocusPrevious unchanged.
-                    return Some(TrayAction::ShowHide);
                 }
                 TrayAction::Screenshot => {
                     // Item 3: capture inline so the tray menu is self-contained.
@@ -87,34 +78,6 @@ impl SystemIntegration {
                             let _ = self
                                 .tray
                                 .show_balloon("wiri — screenshot failed", &e.to_string());
-                        }
-                    }
-                    continue;
-                }
-                TrayAction::CaptureWindow => {
-                    // Resolve the focused HWND via `GetForegroundWindow()` so
-                    // we don't need the engine here.  Matches what the user
-                    // sees focused on screen at the moment they click the
-                    // menu entry.
-                    let hwnd_isize: isize = unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize
-                    };
-                    if hwnd_isize == 0 {
-                        tracing::warn!("Tray: CaptureWindow — no foreground window");
-                        let _ = self
-                            .tray
-                            .show_balloon("wiri — capture failed", "No focused window to capture.");
-                        continue;
-                    }
-                    match capture_focused_window_to_pictures(hwnd_isize) {
-                        Ok(path) => {
-                            tracing::info!("Tray: window capture saved to {}", path);
-                        }
-                        Err(e) => {
-                            tracing::warn!("Tray: window capture failed: {}", e);
-                            let _ = self
-                                .tray
-                                .show_balloon("wiri — capture failed", &e.to_string());
                         }
                     }
                     continue;
