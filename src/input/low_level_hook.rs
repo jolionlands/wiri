@@ -432,7 +432,11 @@ unsafe extern "system" fn keyboard_hook_callback(
         WM_KEYUP | WM_SYSKEYUP => false,
         _ => return CallNextHookEx(None, n_code, w_param, l_param),
     };
-    crate::overlay::compositor::input_activity();
+    // A new key press ends a composited transition (the keys may be for the windows
+    // under it); releasing the keys that started it must not cut it short.
+    if pressed {
+        crate::overlay::compositor::input_activity();
+    }
     let vk = kb.vkCode;
     {
         use std::sync::atomic::Ordering;
@@ -762,7 +766,10 @@ unsafe extern "system" fn mouse_hook_callback(
     }
     let msg = w_param.0 as u32;
     let event = &*(l_param.0 as *const MSLLHOOKSTRUCT);
-    crate::overlay::compositor::input_activity();
+    // Clicks and the wheel end a composited transition; merely moving the pointer does not.
+    if msg != WM_MOUSEMOVE {
+        crate::overlay::compositor::input_activity();
+    }
     // niri `cursor { hide-after-inactive-ms }`: any pointer event shows the pointer again and
     // re-arms the one timer.  `pointer_activity` is a single atomic load when the option is
     // not configured.
