@@ -339,7 +339,7 @@ impl TilingEngine {
             .collect()
     }
 
-    pub(super) fn sync_tab_sizing_styles(&mut self, output: OutputId) {
+    pub(super) fn sync_tab_sizing_styles(&mut self, output: OutputId, backend: &BackendHandle) {
         let _transition = SizingTransition::begin();
         for (member, wanted) in self.tab_style_changes(output) {
             let Some(hwnd) = self.tiled_windows.get(&member).map(|w| w.hwnd) else {
@@ -350,10 +350,10 @@ impl TilingEngine {
                 // A long-hidden tab's queued frame reports need their own settle
                 // interval; the group's original entry may have been minutes ago.
                 self.fullscreen_since.insert(member, Instant::now());
-                self.style_tab_fullscreen(hwnd);
+                self.style_tab_fullscreen(hwnd, backend);
             } else {
                 self.tab_sizing_styles.remove(&member);
-                self.restore_tab_sizing_style(hwnd);
+                self.restore_tab_sizing_style(hwnd, backend);
             }
             self.invalidate_sizing_geometry(member);
         }
@@ -448,7 +448,7 @@ impl TilingEngine {
 
     /// Tab fullscreen changes styles only. Layout owns placement/visibility, so even a
     /// selected tab that has not been shown yet is never moved or raised here.
-    fn style_tab_fullscreen(&mut self, hwnd: isize) {
+    fn style_tab_fullscreen(&mut self, hwnd: isize, backend: &BackendHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
@@ -458,6 +458,10 @@ impl TilingEngine {
         };
         let window_id = WindowId::new(hwnd);
         let native = HWND(hwnd as *mut std::ffi::c_void);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
         unsafe {
             let style = GetWindowLongW(native, GWL_STYLE) as u32;
             let ex_style = GetWindowLongW(native, GWL_EXSTYLE) as u32;
@@ -492,7 +496,7 @@ impl TilingEngine {
 
     /// Saved styles can contain WS_VISIBLE from before a tab was hidden. Restoring
     /// them verbatim would show that tab behind layout's back, including reentrantly.
-    fn restore_tab_sizing_style(&mut self, hwnd: isize) {
+    fn restore_tab_sizing_style(&mut self, hwnd: isize, backend: &BackendHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
@@ -501,6 +505,10 @@ impl TilingEngine {
         };
         let window_id = WindowId::new(hwnd);
         let native = HWND(hwnd as *mut std::ffi::c_void);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
         unsafe {
             if let Some(&saved) = self.saved_styles.get(&window_id) {
                 let visible = GetWindowLongW(native, GWL_STYLE) as u32 & WS_VISIBLE.0;
@@ -877,9 +885,9 @@ impl TilingEngine {
             );
             if !by_app_before {
                 match self.tab_sizing_styles.remove(&window_id) {
-                    Some(true) => self.restore_tab_sizing_style(hwnd),
+                    Some(true) => self.restore_tab_sizing_style(hwnd, backend),
                     Some(false) => {} // Hidden inherited fullscreen never changed this HWND.
-                    None => self.restore_window_style(hwnd),
+                    None => self.restore_window_style(hwnd, backend),
                 }
             }
             self.release_slot(window_id);
@@ -976,7 +984,12 @@ impl TilingEngine {
     /// fullscreen any more, and not maximized to the edges unless `keep_maximized` (a
     /// minimized window comes back maximized).  Its column gets its width back.  Nothing is
     /// laid out: the caller moves the window next.
-    pub(super) fn leave_sizing_states(&mut self, window_id: WindowId, keep_maximized: bool) {
+    pub(super) fn leave_sizing_states(
+        &mut self,
+        window_id: WindowId,
+        keep_maximized: bool,
+        backend: &BackendHandle,
+    ) {
         let _transition = SizingTransition::begin();
         // Lifecycle callers remove membership afterwards. Record inheritance first, while
         // the departing owner can still pass its flags and width hold to its siblings.
@@ -1002,7 +1015,7 @@ impl TilingEngine {
         if was_fullscreen {
             if let Some(hwnd) = self.tiled_windows.get(&window_id).map(|w| w.hwnd) {
                 if !by_app && tab_styled != Some(false) {
-                    self.restore_tab_sizing_style(hwnd);
+                    self.restore_tab_sizing_style(hwnd, backend);
                 }
                 crate::backend::taskbar::mark_fullscreen(hwnd, false);
             }
@@ -1400,6 +1413,22 @@ mod tests {
 
     fn be() -> BackendHandle {
         BackendHandle::default_for_test()
+    }
+
+    #[test]
+    fn style_changes_are_marked_as_wiris_own_before_the_hook_can_echo_them() {
+        // Leaving fullscreen puts the frame back (SWP_FRAMECHANGED) while the window is still
+        // as big as its monitor. The hook thread sees that echo at once; unmarked, it read as
+        // the application making itself fullscreen, and wiri put the window straight back, so
+        // fullscreen took two toggles to leave.
+        let backend = be();
+        let mut engine = engine();
+        engine.restore_window_style(0x7101, &backend);
+        assert!(backend.is_self_applied_recent(0x7101));
+        engine.restore_tab_sizing_style(0x7102, &backend);
+        assert!(backend.is_self_applied_recent(0x7102));
+        engine.style_tab_fullscreen(0x7103, &backend);
+        assert!(backend.is_self_applied_recent(0x7103));
     }
 
     fn with_three_windows() -> TilingEngine {

@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Leaving fullscreen takes one toggle again. Putting the window frame back made Windows
+  report the window, still as big as its monitor, before wiri moved it, and wiri took that
+  for the application going fullscreen on its own and put the window straight back. wiri
+  now marks its own style changes, like its moves, before making them.
+
 ## [0.1.2] — 2026-11-22
 
 - Overview displays workspace names in the gap above previews when a full line fits. Long names are shortened to the card width.

@@ -2413,7 +2413,7 @@ impl TilingEngine {
         // A minimized window is not fullscreen (the taskbar must come back), does not hold its
         // column as wide as the view and comes back with the frame the application gave it;
         // it is fullscreen (or maximized to the edges) again when it is restored.
-        self.leave_sizing_states(window_id, true);
+        self.leave_sizing_states(window_id, true, backend);
 
         if self.floating_windows.contains(&window_id) {
             let Some((output, workspace)) = self.float_location(window_id) else {
@@ -2976,7 +2976,7 @@ impl TilingEngine {
         if !overview_active {
             self.hide_inactive_tabs_for_monitor(output_id, backend);
             self.hide_inactive_workspace_windows_for_monitor(output_id, backend);
-            self.sync_tab_sizing_styles(output_id);
+            self.sync_tab_sizing_styles(output_id, backend);
             self.reconcile_floats(output_id, backend);
         }
         self.refresh_maximized_widths(output_id);
@@ -5095,7 +5095,7 @@ impl TilingEngine {
         // A fullscreen or maximized tile that floats is neither any more (niri: they cannot be
         // floating), and its column gets its width back.
         let restored_from = self.restore_to_floating.get(&window_id).copied();
-        self.leave_sizing_states(window_id, false);
+        self.leave_sizing_states(window_id, false, backend);
         let work = self
             .monitors
             .get(&output)
@@ -6006,6 +6006,10 @@ impl TilingEngine {
         };
 
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
 
         unsafe {
             // Save current style
@@ -6045,7 +6049,7 @@ impl TilingEngine {
     }
 
     /// Restore a window's original style after exiting fullscreen
-    fn restore_window_style(&mut self, hwnd: isize) {
+    fn restore_window_style(&mut self, hwnd: isize, backend: &BackendHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE,
@@ -6054,6 +6058,10 @@ impl TilingEngine {
 
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
         let window_id = WindowId::new(hwnd);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
 
         if let Some(&saved_style) = self.saved_styles.get(&window_id) {
             unsafe {
