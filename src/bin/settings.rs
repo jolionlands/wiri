@@ -59,9 +59,12 @@ fn render_guide(
     let config = decoded.config;
     let prefix =
         wiri::input::mod_key_flags(&config.input.mod_key).unwrap_or(wiri::input::DEFAULT_MOD_KEY);
-    let guide = wiri::overlay::shortcut_guide::build(
-        &wiri::backend::message_loop::config_bindings(&config),
-        prefix,
+    let guide = wiri::overlay::shortcut_guide::with_pointer_section(
+        wiri::overlay::shortcut_guide::build(
+            &wiri::backend::message_loop::config_bindings(&config),
+            prefix,
+        ),
+        &config,
     );
     let theme = wiri::settings::theme::Theme::load(appearance);
     let palette = wiri::overlay::guide_paint::Palette::card(&theme);
