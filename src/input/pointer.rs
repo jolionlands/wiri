@@ -36,6 +36,96 @@ pub fn parse_trigger(name: &str) -> Option<Trigger> {
         _ => return None,
     })
 }
+/// The pointer binds wiri adds when `binds { extend-defaults true }` (niri's default
+/// config binds the same): Mod+wheel switches workspace (with a cooldown so one flick is
+/// one step) and Mod+Shift+wheel or a sideways wheel moves the focus between columns.
+/// A config bind on the same trigger replaces its default.
+pub const DEFAULT_BINDS: &[(&str, &str, Option<u32>)] = &[
+    ("Mod+WheelScrollDown", "focus-workspace-down", Some(150)),
+    ("Mod+WheelScrollUp", "focus-workspace-up", Some(150)),
+    ("Mod+WheelScrollRight", "focus-column-right", None),
+    ("Mod+WheelScrollLeft", "focus-column-left", None),
+    ("Mod+Shift+WheelScrollDown", "focus-column-right", None),
+    ("Mod+Shift+WheelScrollUp", "focus-column-left", None),
+];
+
+/// One pointer bind in force: modifiers, trigger, action and its options.
+#[derive(Clone, Debug)]
+pub struct EffectiveBind {
+    pub modifiers: u32,
+    pub trigger: Trigger,
+    pub action: Action,
+    pub cooldown_ms: Option<u32>,
+    /// niri `hotkey-overlay-title` (`Some(None)` hides the bind from the guide).
+    pub title: Option<Option<String>>,
+    pub repeat: bool,
+    pub release: bool,
+    pub allow_inhibiting: bool,
+}
+
+/// The pointer binds `config` puts in force: the built-in [`DEFAULT_BINDS`] when the
+/// binds extend the defaults, then the config's own pointer binds (which win).
+pub fn effective_binds(config: &Config) -> Vec<EffectiveBind> {
+    let mod_key = super::mod_key_flags(&config.input.mod_key).unwrap_or(super::DEFAULT_MOD_KEY);
+    let mut out: Vec<EffectiveBind> = Vec::new();
+    let mut push = |bind: EffectiveBind| {
+        out.retain(|b| (b.modifiers, b.trigger) != (bind.modifiers, bind.trigger));
+        out.push(bind);
+    };
+    if config.binds.extend_defaults {
+        for (chord, action, cooldown_ms) in DEFAULT_BINDS {
+            let Some((mods, key)) = chord.rsplit_once('+') else {
+                continue;
+            };
+            let mut flags = 0;
+            for m in mods.split('+') {
+                flags |= match m {
+                    "Mod" => mod_key,
+                    "Shift" => super::MOD_SHIFT,
+                    "Ctrl" => super::MOD_CTRL,
+                    "Alt" => super::MOD_ALT,
+                    _ => 0,
+                };
+            }
+            let (Some(trigger), Some(action)) =
+                (parse_trigger(key), super::parse_action_name(action, &[]))
+            else {
+                continue;
+            };
+            push(EffectiveBind {
+                modifiers: flags,
+                trigger,
+                action,
+                cooldown_ms: *cooldown_ms,
+                title: None,
+                repeat: true,
+                release: false,
+                allow_inhibiting: true,
+            });
+        }
+    }
+    for b in &config.binds.hotkeys {
+        let (Some(trigger), Ok(modifiers), Some(action)) = (
+            parse_trigger(&b.key),
+            b.resolve_modifiers(mod_key),
+            b.parse_action(),
+        ) else {
+            continue;
+        };
+        push(EffectiveBind {
+            modifiers,
+            trigger,
+            action,
+            cooldown_ms: b.cooldown_ms,
+            title: b.hotkey_overlay_title.clone(),
+            repeat: b.repeat,
+            release: b.release,
+            allow_inhibiting: b.allow_inhibiting,
+        });
+    }
+    out
+}
+
 #[derive(Clone)]
 struct Bind {
     action: Action,
@@ -71,27 +161,20 @@ impl PointerEngine {
         self.residual = [0; 2];
         self.residual_mods = None;
         let mut stylus = 0;
-        for b in &config.binds.hotkeys {
-            let (Some(trigger), Ok(mods), Some(action)) = (
-                parse_trigger(&b.key),
-                b.resolve_modifiers(self.mod_key),
-                b.parse_action(),
-            ) else {
-                continue;
-            };
-            if matches!(trigger, Trigger::Stylus(_)) {
+        for b in effective_binds(config) {
+            if matches!(b.trigger, Trigger::Stylus(_)) {
                 stylus += 1;
             }
             self.binds.insert(
-                (mods, trigger),
+                (b.modifiers, b.trigger),
                 Bind {
-                    action,
+                    action: b.action,
                     options: BindOptions {
                         no_repeat: !b.repeat,
                         release: b.release,
                         allow_inhibiting: b.allow_inhibiting,
                         cooldown: b.cooldown_ms.map(|ms| Duration::from_millis(ms as u64)),
-                        title: b.hotkey_overlay_title.clone(),
+                        title: b.title,
                         overlay_uses_compositor_mod: false,
                     },
                     last: None,
@@ -213,6 +296,36 @@ mod natural_origin_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_defaults_bind_the_wheel_and_config_binds_win() {
+        let parse = |text: &str| crate::config::parse_kdl_config(text).unwrap();
+        let none = effective_binds(&parse("binds { extend-defaults false; }"));
+        assert!(none.is_empty());
+        let defaults = effective_binds(&parse("binds { extend-defaults true; }"));
+        assert_eq!(defaults.len(), DEFAULT_BINDS.len());
+        let down = defaults
+            .iter()
+            .find(|b| {
+                b.trigger == Trigger::Wheel(false, false)
+                    && b.modifiers == super::super::DEFAULT_MOD_KEY
+            })
+            .unwrap();
+        assert_eq!(down.action, Action::FocusWorkspaceNext);
+        assert_eq!(down.cooldown_ms, Some(150));
+        let mine = effective_binds(&parse(
+            "binds { extend-defaults true; Mod+WheelScrollDown { close-window; } }",
+        ));
+        assert_eq!(mine.len(), DEFAULT_BINDS.len());
+        let down = mine
+            .iter()
+            .find(|b| {
+                b.trigger == Trigger::Wheel(false, false)
+                    && b.modifiers == super::super::DEFAULT_MOD_KEY
+            })
+            .unwrap();
+        assert_eq!(down.action, Action::CloseWindow);
+    }
     fn engine(text: &str) -> PointerEngine {
         let d = crate::config::decode::decode_text(text, "", None);
         assert!(!d.has_errors(), "{:?}", d.issues);

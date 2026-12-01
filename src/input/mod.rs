@@ -304,6 +304,9 @@ pub enum Action {
     /// Show/hide the key-bindings cheatsheet overlay window.
     /// Default chord: prefix + Shift+/ (i.e. prefix + ?).
     ShowKeyBindings,
+    /// Open Wiri Settings, or bring an open one forward, optionally on a page
+    /// (`settings::launch` page index).  A wiri extension: niri has no settings app.
+    OpenSettings(Option<u8>),
 }
 
 /// niri's size argument (`set-column-width`, `set-window-height`): `"50%"` sets a
@@ -772,6 +775,12 @@ pub fn parse_action_flagged(name: &str, args: &[String], quoted: &[bool]) -> Opt
         "show-key-bindings" | "show-bindings" | "cheatsheet" | "help" | "show-hotkey-overlay" => {
             Some(Action::ShowKeyBindings)
         }
+        "open-settings" | "show-settings" | "settings" => match args.first() {
+            None => Some(Action::OpenSettings(None)),
+            Some(page) => {
+                crate::settings::launch::page_index(page).map(|p| Action::OpenSettings(Some(p)))
+            }
+        },
         "set-auto-tile" => {
             if args.is_empty() {
                 None

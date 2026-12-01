@@ -274,6 +274,7 @@ impl Drop for NativeTile {
 }
 struct NativeScene {
     effect: Effect,
+    depth: bool,
     tiles: Vec<NativeTile>,
     progress: f64,
     frames: u32,
@@ -402,6 +403,7 @@ impl Host {
                 scene.id,
                 NativeScene {
                     effect: scene.effect,
+                    depth: scene.depth,
                     tiles,
                     progress: 0.0,
                     frames: 0,
@@ -440,6 +442,11 @@ impl Host {
                         incoming_y = dst.loc.y;
                     }
                 }
+                let (dst, alpha) = if scene.depth && scene.effect == Effect::Workspace {
+                    super::sink_back(dst, alpha, tile.spec.clip, scene.progress)
+                } else {
+                    (dst, alpha)
+                };
                 if let Some(image) = &tile.spec.snapshot {
                     let opacity = if scene.effect == Effect::Resize {
                         255u8.saturating_sub(alpha)
