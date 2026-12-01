@@ -9,6 +9,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   report the window, still as big as its monitor, before wiri moved it, and wiri took that
   for the application going fullscreen on its own and put the window straight back. wiri
   now marks its own style changes, like its moves, before making them.
+- Window animations play to the end. Any key release, held-key auto-repeat or mouse
+  movement used to stop a workspace slide (and open, close and resize animations) at once,
+  so letting go of Mod+2 a moment after pressing it, or nudging the mouse, made the slide
+  jump. Now only a new key press, a click or the wheel stops one early.
+- Focusing the workspace you are on no longer makes its windows flicker. Holding Mod+number
+  repeats the action, and each repeat hid every window of the workspace and showed it
+  again; a slide to that workspace that is still playing is now left alone.
 
 ## [0.1.2] — 2026-11-22
 

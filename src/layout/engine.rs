@@ -4582,6 +4582,15 @@ impl TilingEngine {
             Some(o) => o,
             None => return,
         };
+        let already_there = self
+            .monitors
+            .get(&focused_output)
+            .is_some_and(|m| m.active_workspace == workspace_id);
+        // Holding Mod+2 repeats `focus-workspace 2`: a slide to it that is still playing is
+        // left alone (the workspace is already the active one while it plays).
+        if already_there && self.workspace_slide_playing(focused_output) {
+            return;
+        }
 
         // Resolve the slide animation direction BEFORE swapping workspaces.
         // niri convention: going to a higher-numbered (later) workspace, the
@@ -4641,8 +4650,15 @@ impl TilingEngine {
         // An empty workspace in the middle disappears once the user has left it (niri).
         self.maintain_empty_workspace(focused_output);
 
-        // Hide old workspace windows, show new ones.
+        // Hide old workspace windows, show new ones.  Focusing the workspace the user is on
+        // has no old windows: hiding them here and showing them again below made every window
+        // flicker (about 25 times a second while Mod+number was held).
         // Item 3: skip sticky windows — they remain visible across workspace switches.
+        let current_windows = if already_there {
+            Vec::new()
+        } else {
+            current_windows
+        };
         for wid in current_windows {
             if self.sticky_windows.contains(&wid) {
                 continue; // sticky windows stay visible at all times
@@ -13221,6 +13237,25 @@ mod tests {
         );
         engine.focus_workspace_last_visited(&be);
         assert_eq!(active_workspace_of(&engine, oid), 1);
+    }
+
+    #[test]
+    fn focusing_the_workspace_you_are_on_hides_nothing() {
+        // Holding Mod+2 repeats `focus-workspace 2` about 25 times a second. Each repeat hid
+        // every window of the workspace and showed it again: a flicker over the slide.
+        let be = BackendHandle::default_for_test();
+        let (mut engine, oid) = engine_with_workspaces(&[0, 1]);
+        engine.switch_workspace(1, &be);
+        assert_eq!(active_workspace_of(&engine, oid), 1);
+        assert!(engine.hidden_since.contains_key(&WindowId::new(100)));
+        engine.hidden_since.clear();
+        engine.switch_workspace(1, &be);
+        assert_eq!(active_workspace_of(&engine, oid), 1);
+        assert!(
+            engine.hidden_since.is_empty(),
+            "nothing is hidden: {:?}",
+            engine.hidden_since.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]
