@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-01
+
+Native Settings app, a shortcut guide that lists every bound key, optional 3D depth, wheel and
+touchpad navigation, and fullscreen and navigation fixes. The release ZIPs now include
+`wiri-settings.exe`.
+
 ### Fullscreen and navigation fixes (2026-12-01)
 
 - **Leaving fullscreen takes one toggle again.** Putting the window frame back made Windows
@@ -20,10 +26,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Window animations play to the end.** Any key release, held-key auto-repeat or mouse
   movement used to stop a workspace slide (and open, close and resize animations) at once,
   so letting go of Mod+2 a moment after pressing it, or nudging the mouse, made the slide
-  jump. Now only a new key press, a click or the wheel stops one early.
+  jump. Now only a new key press, a click, the wheel or a drag (moving with a button held)
+  stops one early.
 - **No flicker when focusing the workspace you are on.** Holding Mod+number repeats the
   action, and each repeat hid every window of the workspace and showed it again; a slide to
   that workspace that is still playing is now left alone.
+- **Release ZIPs include Settings.** The tray, the shortcut guide and the Start menu open
+  `wiri-settings.exe`, which the ZIPs did not contain; the packager now adds it, with the same
+  machine-type check as the other executables.
 
 ### 3D depth, wheel and touchpad navigation, Settings from the guide (2026-11-30)
 
