@@ -290,6 +290,12 @@ impl SettingsDocument {
         Ok(candidate)
     }
 
+    /// Whether the root or an included file changed on disk since it was loaded or saved
+    /// here (an editor, another tool).
+    pub fn changed_on_disk(&self) -> bool {
+        self.require_unchanged().is_err()
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
