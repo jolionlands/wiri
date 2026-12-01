@@ -135,6 +135,14 @@ impl TilingEngine {
     /// The old pixels are copied before SetWindowPos. The original independent
     /// resize/movement timeline continues to drive the real HWND under its cloak,
     /// preserving neighbour/camera motion and allowing the application to repaint.
+    /// A workspace slide is playing on `output`.
+    pub(super) fn workspace_slide_playing(&self, output: OutputId) -> bool {
+        self.transitions
+            .active
+            .values()
+            .any(|a| a.output == output && a.effect == Effect::Workspace)
+    }
+
     pub(super) fn begin_content_resize(&mut self, wid: WindowId, from: Rect, to: Rect) {
         if self.transitions.preparing
             || self.transitions.owns(wid)

@@ -436,7 +436,7 @@ impl TilingEngine {
         if insert_at(&mut workspace, target.destination.position, tile, column).is_none() {
             return false;
         }
-        self.leave_sizing_states(window, false);
+        self.leave_sizing_states(window, false, backend);
         let native_zoomed = unsafe {
             windows::Win32::UI::WindowsAndMessaging::IsZoomed(windows::Win32::Foundation::HWND(
                 window.as_isize() as *mut std::ffi::c_void,
