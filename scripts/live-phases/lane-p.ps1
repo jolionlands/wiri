@@ -437,8 +437,12 @@ input {
             }
             Start-Sleep -Milliseconds 100
         } while ($pOpenClock.ElapsedMilliseconds -lt 15000)
+        # The grouped guide lists only keys that are really bound (never niri's "not bound"
+        # placeholders, which h80 counts as stale text), so `hide-not-bound` is always
+        # satisfied: the same rows with and without it.  A deliberate departure from niri's
+        # curated list, like h80.
         PGate 'h75_hotkey_overlay_hide_not_bound' ($pOpenedWindow -ne [IntPtr]::Zero -and $pHiddenRows -ge 1 -and
-            $pShownRows -gt $pHiddenRows) ([ordered]@{
+            $pShownRows -eq $pHiddenRows) ([ordered]@{
                 shown_rows = $pShownRows; hidden_rows = $pHiddenRows
                 opened_by_action = $pOpenedWindow.ToInt64()
                 log = ($pHiddenLog -split "`r?`n" | Where-Object { $_ -match 'ShowKeyBindings' })
