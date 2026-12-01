@@ -2420,7 +2420,7 @@ impl TilingEngine {
         // A minimized window is not fullscreen (the taskbar must come back), does not hold its
         // column as wide as the view and comes back with the frame the application gave it;
         // it is fullscreen (or maximized to the edges) again when it is restored.
-        self.leave_sizing_states(window_id, true);
+        self.leave_sizing_states(window_id, true, backend);
 
         if self.floating_windows.contains(&window_id) {
             let Some((output, workspace)) = self.float_location(window_id) else {
@@ -2983,7 +2983,7 @@ impl TilingEngine {
         if !overview_active {
             self.hide_inactive_tabs_for_monitor(output_id, backend);
             self.hide_inactive_workspace_windows_for_monitor(output_id, backend);
-            self.sync_tab_sizing_styles(output_id);
+            self.sync_tab_sizing_styles(output_id, backend);
             self.reconcile_floats(output_id, backend);
         }
         self.refresh_maximized_widths(output_id);
@@ -4588,6 +4588,15 @@ impl TilingEngine {
             Some(o) => o,
             None => return,
         };
+        let already_there = self
+            .monitors
+            .get(&focused_output)
+            .is_some_and(|m| m.active_workspace == workspace_id);
+        // Holding Mod+2 repeats `focus-workspace 2`: a slide to it that is still playing is
+        // left alone (the workspace is already the active one while it plays).
+        if already_there && self.workspace_slide_playing(focused_output) {
+            return;
+        }
 
         // Resolve the slide animation direction BEFORE swapping workspaces.
         // niri convention: going to a higher-numbered (later) workspace, the
@@ -4647,8 +4656,15 @@ impl TilingEngine {
         // An empty workspace in the middle disappears once the user has left it (niri).
         self.maintain_empty_workspace(focused_output);
 
-        // Hide old workspace windows, show new ones.
+        // Hide old workspace windows, show new ones.  Focusing the workspace the user is on
+        // has no old windows: hiding them here and showing them again below made every window
+        // flicker (about 25 times a second while Mod+number was held).
         // Item 3: skip sticky windows — they remain visible across workspace switches.
+        let current_windows = if already_there {
+            Vec::new()
+        } else {
+            current_windows
+        };
         for wid in current_windows {
             if self.sticky_windows.contains(&wid) {
                 continue; // sticky windows stay visible at all times
@@ -5101,7 +5117,7 @@ impl TilingEngine {
         // A fullscreen or maximized tile that floats is neither any more (niri: they cannot be
         // floating), and its column gets its width back.
         let restored_from = self.restore_to_floating.get(&window_id).copied();
-        self.leave_sizing_states(window_id, false);
+        self.leave_sizing_states(window_id, false, backend);
         let work = self
             .monitors
             .get(&output)
@@ -6012,6 +6028,10 @@ impl TilingEngine {
         };
 
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
 
         unsafe {
             // Save current style
@@ -6051,7 +6071,7 @@ impl TilingEngine {
     }
 
     /// Restore a window's original style after exiting fullscreen
-    fn restore_window_style(&mut self, hwnd: isize) {
+    fn restore_window_style(&mut self, hwnd: isize, backend: &BackendHandle) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE,
@@ -6060,6 +6080,10 @@ impl TilingEngine {
 
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
         let window_id = WindowId::new(hwnd);
+        // Mark the window as wiri's own before its style changes: the frame change echoes
+        // on the hook thread at once, while the window can still be as big as its monitor,
+        // and an unmarked echo reads as the application making itself fullscreen.
+        backend.mark_self_applied(hwnd);
 
         if let Some(&saved_style) = self.saved_styles.get(&window_id) {
             unsafe {
@@ -13249,6 +13273,25 @@ mod tests {
         );
         engine.focus_workspace_last_visited(&be);
         assert_eq!(active_workspace_of(&engine, oid), 1);
+    }
+
+    #[test]
+    fn focusing_the_workspace_you_are_on_hides_nothing() {
+        // Holding Mod+2 repeats `focus-workspace 2` about 25 times a second. Each repeat hid
+        // every window of the workspace and showed it again: a flicker over the slide.
+        let be = BackendHandle::default_for_test();
+        let (mut engine, oid) = engine_with_workspaces(&[0, 1]);
+        engine.switch_workspace(1, &be);
+        assert_eq!(active_workspace_of(&engine, oid), 1);
+        assert!(engine.hidden_since.contains_key(&WindowId::new(100)));
+        engine.hidden_since.clear();
+        engine.switch_workspace(1, &be);
+        assert_eq!(active_workspace_of(&engine, oid), 1);
+        assert!(
+            engine.hidden_since.is_empty(),
+            "nothing is hidden: {:?}",
+            engine.hidden_since.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]
