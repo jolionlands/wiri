@@ -49,6 +49,21 @@ const KEY_FLAG_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static KEY_IS_DOWN: [std::sync::atomic::AtomicBool; 256] = [KEY_FLAG_OFF; 256];
 static KEY_PRESS_WAS_REPEAT: [std::sync::atomic::AtomicBool; 256] = [KEY_FLAG_OFF; 256];
 
+/// Input that reaches an application ends a running window animation at once, so that no
+/// invisible window lags behind it or catches input at an old place (see
+/// `cancel_composited_transitions`).  A key release and the auto-repeat of a held key reach
+/// nothing new (a held shortcut repeats into wiri): they used to end the animation too, so
+/// letting go of Mod+2 a moment into the workspace slide made it jump to its end.
+fn key_ends_animations(pressed: bool, was_down: bool) -> bool {
+    pressed && !was_down
+}
+
+/// The pointer counterpart of [`key_ends_animations`]: buttons and the wheel end a running
+/// animation, a bare move (a nudge of the mouse during a slide) does not.
+fn pointer_ends_animations(msg: u32) -> bool {
+    msg != WM_MOUSEMOVE
+}
+
 /// True when the last press of the key `vk` was auto-repeat: the key was already down.
 /// False when the keyboard hook is not running (every press then counts as a first press).
 pub fn last_press_was_repeat(vk: u32) -> bool {
@@ -432,13 +447,15 @@ unsafe extern "system" fn keyboard_hook_callback(
         WM_KEYUP | WM_SYSKEYUP => false,
         _ => return CallNextHookEx(None, n_code, w_param, l_param),
     };
-    crate::overlay::compositor::input_activity();
     let vk = kb.vkCode;
     {
         use std::sync::atomic::Ordering;
         let slot = (vk & 255) as usize;
         let old = KEY_IS_DOWN[slot].swap(pressed, Ordering::Relaxed);
         KEY_PRESS_WAS_REPEAT[slot].store(pressed && old, Ordering::Relaxed);
+        if key_ends_animations(pressed, old) {
+            crate::overlay::compositor::input_activity();
+        }
     }
     cancel_move_on_key(vk, pressed);
     if crate::ipc::pick::keyboard_event(vk, pressed, kb.flags.0 & LLKHF_INJECTED.0 != 0) {
@@ -756,7 +773,9 @@ unsafe extern "system" fn mouse_hook_callback(
     }
     let msg = w_param.0 as u32;
     let event = &*(l_param.0 as *const MSLLHOOKSTRUCT);
-    crate::overlay::compositor::input_activity();
+    if pointer_ends_animations(msg) {
+        crate::overlay::compositor::input_activity();
+    }
     // niri `cursor { hide-after-inactive-ms }`: any pointer event shows the pointer again and
     // re-arms the one timer.  `pointer_activity` is a single atomic load when the option is
     // not configured.
@@ -1299,6 +1318,20 @@ fn process_grab(
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_press_a_click_or_the_wheel_end_a_window_animation() {
+        assert!(key_ends_animations(true, false), "a fresh key press");
+        assert!(
+            !key_ends_animations(true, true),
+            "auto-repeat of a held key"
+        );
+        assert!(!key_ends_animations(false, true), "a key release");
+        assert!(!pointer_ends_animations(WM_MOUSEMOVE));
+        for msg in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_MOUSEWHEEL] {
+            assert!(pointer_ends_animations(msg));
+        }
+    }
 
     fn hook_state() -> HookState {
         HookState {
