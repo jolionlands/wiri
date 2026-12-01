@@ -8690,6 +8690,13 @@ impl TilingEngine {
     /// Focus the second-most-recently-used window on the focused monitor ("alt-tab back").
     /// Reads `focus_ring.previous()` from the focused monitor, locates that window
     /// across all workspaces, updates focus state, and re-applies layout.
+    /// The raw HWND of the window the focused output has focused, if Wiri manages it.
+    pub fn focused_window_hwnd(&self) -> Option<isize> {
+        let output = self.monitors.focused_id()?;
+        let wid = self.monitors.get(&output)?.focus_window?;
+        self.tiled_windows.get(&wid).map(|w| w.hwnd)
+    }
+
     pub fn focus_previous_window(&mut self, backend: &BackendHandle) {
         self.focus_previous_with_debounce(750, backend);
     }
@@ -13711,6 +13718,19 @@ mod tests {
             before, after,
             "focus should not change when there is no previous window"
         );
+    }
+
+    #[test]
+    fn the_tray_capture_finds_the_window_wiri_has_focused() {
+        let mut engine = make_engine();
+        assert_eq!(engine.focused_window_hwnd(), None);
+        let backend = BackendHandle::default_for_test();
+        engine.add_window(make_window(100, 500, 400), &backend);
+        engine.add_window(make_window(101, 500, 400), &backend);
+        let oid = engine.focused_output().unwrap();
+        let focused = engine.monitors().get(&oid).unwrap().focus_window.unwrap();
+        assert!([100, 101].contains(&focused.as_isize()));
+        assert_eq!(engine.focused_window_hwnd(), Some(focused.as_isize()));
     }
 
     // --- Item 2: toggle_always_on_top ---
