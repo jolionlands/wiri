@@ -403,9 +403,7 @@ pub fn changed_fragment(before: &Values, after: &Values) -> Result<String> {
                     }
                 }
                 // `touchpad { off }` only clears wiri's swipe opt-in; the device stays on.
-                "touchpad_gestures" => {
-                    touchpad.push_str(&format!("off {};\n", !boolean(value)?))
-                }
+                "touchpad_gestures" => touchpad.push_str(&format!("off {};\n", !boolean(value)?)),
                 "hot_corner" => corners.push_str(&format!("off {};\n", !boolean(value)?)),
                 _ => bail!("Unsupported setting"),
             }
@@ -667,7 +665,10 @@ mod tests {
         assert_eq!(depth.lift, 2.0, "the height is kept");
         assert!(result.config.input.touchpad_enabled);
         assert!(!result.config.gestures.hot_corners.top_left_enabled());
-        assert!(!result.config.gestures.enabled, "no drag gestures as a side effect");
+        assert!(
+            !result.config.gestures.enabled,
+            "no drag gestures as a side effect"
+        );
         // Changing only the height must not switch depth on.
         let mut height = before.clone();
         height.insert("depth_lift".into(), "1.5".into());

@@ -760,7 +760,8 @@ mod tests {
         // The camera spans the monitor's whole work area (C2): a workspace's own insets
         // move its tiles inside its stack entry, never the entry itself.
         let view = e.monitors.get(&output).unwrap().work_area;
-        let stack = overview_workspace_stack(e.monitors.get(&output).unwrap(), view, 0.35, 0.0, false);
+        let stack =
+            overview_workspace_stack(e.monitors.get(&output).unwrap(), view, 0.35, 0.0, false);
         assert_eq!(stack.len(), 2);
         // The host was handed exactly this stack, so paint, pointer and DnD agree.
         assert_eq!(sink.last_context().unwrap().workspaces, stack);

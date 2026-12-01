@@ -657,7 +657,10 @@ mod tests {
     #[test]
     fn depth_floats_every_window_and_lifts_the_focused_one_higher() {
         let mut fx = Effects::default();
-        assert!(!fx.depth.on && !fx.shadow.on, "flat windows unless the config asks");
+        assert!(
+            !fx.depth.on && !fx.shadow.on,
+            "flat windows unless the config asks"
+        );
         fx.depth.on = true;
         let cfg = cfg_with(fx.clone());
         let urgent = HashSet::new();
@@ -676,7 +679,10 @@ mod tests {
         let by = |n: isize| frame_of(specs.iter().find(|s| s.id.key == n).unwrap());
         assert_eq!(by(1).shadow.unwrap().offset_y, 8.0);
         // Metrics are projected to whole device pixels.
-        assert_eq!(by(2).shadow.unwrap().offset_y, ((4.0 * 2.2 + 2.0) * 2.0f32).round());
+        assert_eq!(
+            by(2).shadow.unwrap().offset_y,
+            ((4.0 * 2.2 + 2.0) * 2.0f32).round()
+        );
     }
 
     #[test]

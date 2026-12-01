@@ -306,7 +306,10 @@ mod tests {
         assert_eq!(defaults.len(), DEFAULT_BINDS.len());
         let down = defaults
             .iter()
-            .find(|b| b.trigger == Trigger::Wheel(false, false) && b.modifiers == super::super::DEFAULT_MOD_KEY)
+            .find(|b| {
+                b.trigger == Trigger::Wheel(false, false)
+                    && b.modifiers == super::super::DEFAULT_MOD_KEY
+            })
             .unwrap();
         assert_eq!(down.action, Action::FocusWorkspaceNext);
         assert_eq!(down.cooldown_ms, Some(150));
@@ -316,7 +319,10 @@ mod tests {
         assert_eq!(mine.len(), DEFAULT_BINDS.len());
         let down = mine
             .iter()
-            .find(|b| b.trigger == Trigger::Wheel(false, false) && b.modifiers == super::super::DEFAULT_MOD_KEY)
+            .find(|b| {
+                b.trigger == Trigger::Wheel(false, false)
+                    && b.modifiers == super::super::DEFAULT_MOD_KEY
+            })
             .unwrap();
         assert_eq!(down.action, Action::CloseWindow);
     }
