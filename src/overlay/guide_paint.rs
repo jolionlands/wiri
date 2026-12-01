@@ -1302,6 +1302,90 @@ pub unsafe fn paint_block(
     let _ = BitBlt(dc, rect.left, rect.top, w, h, c.dc, 0, 0, SRCCOPY);
 }
 
+/// Size in device pixels of the guide header's `[Mod] = [Ctrl] + [Alt]` legend for
+/// `keys`, for a control that shows the legend on its own (Settings).
+pub fn legend_size(keys: &[&str], scale: f64) -> (i32, i32) {
+    unsafe {
+        let d = Dims::new(scale);
+        match Measure::new(scale) {
+            Some(m) => (legend_run(keys, &m, &d).1, d.cap_h + d.line),
+            None => (0, 0),
+        }
+    }
+}
+
+/// Paint the `[Mod] = [Ctrl] + [Alt]` legend right-aligned and vertically centered in
+/// `rect` of `dc` on `p.base`, with the same keycaps as the guide card's header.
+///
+/// # Safety
+/// `dc` must be a valid device context for the duration of the call.
+pub unsafe fn paint_legend(dc: HDC, rect: RECT, keys: &[&str], p: &Palette, scale: f64) {
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let Some(mut c) = Canvas::new(w, h) else {
+        return;
+    };
+    c.fill(p.base);
+    let d = Dims::new(scale);
+    let Some(m) = Measure::new(scale) else {
+        return;
+    };
+    let (pieces, total) = legend_run(keys, &m, &d);
+    let lx = (w - total).max(0);
+    let cap_top = (h - d.cap_h - d.line).max(0) / 2;
+    let mut texts: Vec<(FontKind, String, RECT, u32, DRAW_TEXT_FORMAT)> = Vec::new();
+    for piece in &pieces {
+        match piece {
+            Piece::Sep { text, x, w: pw } => texts.push((
+                FontKind::Small,
+                text.to_string(),
+                RECT {
+                    left: lx + x,
+                    top: cap_top,
+                    right: lx + x + pw,
+                    bottom: cap_top + d.cap_h,
+                },
+                p.muted,
+                DT_CENTER,
+            )),
+            Piece::Cap {
+                text,
+                x,
+                w: pw,
+                is_mod,
+            } => {
+                let (fill, border) = if *is_mod {
+                    (p.mod_fill, p.mod_border)
+                } else {
+                    (p.key_fill, p.key_border)
+                };
+                let (l, t, line) = ((lx + x) as f64, cap_top as f64, d.line as f64);
+                let (r, b) = (l + *pw as f64, t + d.cap_h as f64);
+                if !p.high_contrast {
+                    // The darker lower edge gives the cap its depth.
+                    c.round_rect(l, t + line, r, b + line, d.cap_radius, p.key_edge, None);
+                }
+                c.round_rect(l, t, r, b, d.cap_radius, fill, Some((border, line)));
+                texts.push((
+                    FontKind::Key,
+                    text.clone(),
+                    RECT {
+                        left: lx + x,
+                        top: cap_top,
+                        right: lx + x + pw,
+                        bottom: cap_top + d.cap_h,
+                    },
+                    p.text,
+                    DT_CENTER,
+                ));
+            }
+        }
+    }
+    for (kind, s, r, color, flags) in texts {
+        c.text(&m.fonts, kind, &s, r, color, flags);
+    }
+    let _ = BitBlt(dc, rect.left, rect.top, w, h, c.dc, 0, 0, SRCCOPY);
+}
+
 /// The card composited over a plain backdrop as a BMP, for previews and tests.
 pub fn card_bmp(card: &Card, backdrop: u32) -> Vec<u8> {
     let (w, h) = (card.width, card.height);

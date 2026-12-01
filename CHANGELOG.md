@@ -10,6 +10,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Settings shows shortcuts with the Mod key you just picked.** Changing the Mod key updates
   Home's everyday shortcuts, the full list and the "Mod is ..." note at once, before you
   save. Shortcuts you add show in the lists right away too.
+- **What Mod stands for is shown as keycaps.** Settings shows `[Mod] = [Ctrl] + [Alt]` beside
+  both shortcut headings, like the on-screen guide, in place of a small line of text, so a new
+  Mod key is easy to see.
 - **Settings picks up changes made outside it.** When you come back to Settings after editing
   the config file somewhere else, every page shows the file as it is now. If you have unsaved
   changes, nothing is thrown away: the status line says the file changed, and Revert loads it.
