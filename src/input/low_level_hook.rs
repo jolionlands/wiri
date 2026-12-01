@@ -59,9 +59,19 @@ fn key_ends_animations(pressed: bool, was_down: bool) -> bool {
 }
 
 /// The pointer counterpart of [`key_ends_animations`]: buttons and the wheel end a running
-/// animation, a bare move (a nudge of the mouse during a slide) does not.
-fn pointer_ends_animations(msg: u32) -> bool {
-    msg != WM_MOUSEMOVE
+/// animation, and so does a move while a button is held (a drag hovers drop targets and edge
+/// zones, and a window an animation still holds would not follow the strip).  A bare move (a
+/// nudge of the mouse during a slide) does not.
+fn pointer_ends_animations(msg: u32, button_held: bool) -> bool {
+    msg != WM_MOUSEMOVE || button_held
+}
+
+/// Any mouse button is down (left, right, middle, X1, X2).
+fn any_mouse_button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    [0x01, 0x02, 0x04, 0x05, 0x06]
+        .iter()
+        .any(|vk| unsafe { GetAsyncKeyState(*vk) } as u16 & 0x8000 != 0)
 }
 
 /// True when the last press of the key `vk` was auto-repeat: the key was already down.
@@ -779,7 +789,7 @@ unsafe extern "system" fn mouse_hook_callback(
     }
     let msg = w_param.0 as u32;
     let event = &*(l_param.0 as *const MSLLHOOKSTRUCT);
-    if pointer_ends_animations(msg) {
+    if pointer_ends_animations(msg, msg == WM_MOUSEMOVE && any_mouse_button_held()) {
         crate::overlay::compositor::input_activity();
     }
     // niri `cursor { hide-after-inactive-ms }`: any pointer event shows the pointer again and
@@ -1333,9 +1343,16 @@ mod motion_tests {
             "auto-repeat of a held key"
         );
         assert!(!key_ends_animations(false, true), "a key release");
-        assert!(!pointer_ends_animations(WM_MOUSEMOVE));
+        assert!(!pointer_ends_animations(WM_MOUSEMOVE, false), "a bare move");
+        // A drag: the strip scrolls at the edge, and a window that an open or raise
+        // animation still held stayed behind while the others moved (live gates h16, h60
+        // and h93 failed intermittently when every move was ignored).
+        assert!(
+            pointer_ends_animations(WM_MOUSEMOVE, true),
+            "a move with a button held"
+        );
         for msg in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_MOUSEWHEEL] {
-            assert!(pointer_ends_animations(msg));
+            assert!(pointer_ends_animations(msg, false));
         }
     }
 
