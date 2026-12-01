@@ -523,7 +523,10 @@ async fn run() -> Result<()> {
         for window in windows {
             // How narrow can the window be made?  Asked before the engine lock is taken: the
             // window answers on its own thread.
-            let native_bounds = backend_handle.native_bounds(window.hwnd);
+            let Some((window, native_bounds)) = prepare_window_admission(&backend_handle, window)
+            else {
+                continue;
+            };
             // Initial enumeration preserves existing geometry/focus and skips open animations.
             // The rule matcher's startup phase is shared with subsequent CREATE/SHOW events.
             let mut eng = engine.write();
@@ -638,6 +641,7 @@ async fn run() -> Result<()> {
         let mut schedule = ReconcileSchedule::starting(std::time::Instant::now());
         loop {
             let due = schedule.deadline();
+            let display_due = handle_evt.display_change_deadline();
             tokio::select! {
                 event = event_rx.recv() => {
                     let Some(event) = event else {
@@ -665,6 +669,16 @@ async fn run() -> Result<()> {
                     let admitted =
                         reconcile_visible_windows(&handle_evt, &engine_clone, &ipc_server_events);
                     schedule.pass_done(std::time::Instant::now(), admitted);
+                }
+                _ = tokio::time::sleep_until(
+                    display_due.map(tokio::time::Instant::from_std)
+                        .unwrap_or_else(tokio::time::Instant::now),
+                ), if display_due.is_some() => {
+                    if let Some(deadline) = display_due.filter(|due| Some(*due) == handle_evt.display_change_deadline()) {
+                        sync_monitors_from_backend(&handle_evt, &engine_clone, &ipc_server_events);
+                        handle_evt.finish_display_change(deadline);
+                        wiri::ipc::notify_state_changed();
+                    }
                 }
             }
         }
@@ -1040,6 +1054,22 @@ async fn run() -> Result<()> {
                     let wids: Vec<_> = engine.read().tiled_windows().keys().copied().collect();
                     for wid in wids {
                         let _ = handle.show_window(wid.as_isize(), show);
+                    }
+                }
+                TrayAction::Settings => {
+                    use std::os::windows::process::CommandExt;
+                    let result = wiri::settings::controller::companion_path("wiri-settings.exe")
+                        .and_then(|path| {
+                            std::process::Command::new(path)
+                                .arg("--config")
+                                .arg(&reload.config_path)
+                                .creation_flags(0x08000000)
+                                .spawn()
+                                .map(|_| ())
+                                .map_err(Into::into)
+                        });
+                    if let Err(error) = result {
+                        warn!(%error, "Could not open Wiri Settings; repair the installation");
                     }
                 }
                 TrayAction::ReloadConfig => {
@@ -1436,8 +1466,7 @@ fn sync_monitors_from_backend(
             engine.unregister_monitor(&oid);
         }
 
-        engine.invalidate_all_native_bounds();
-        engine.apply_all(handle);
+        engine.reapply_after_display_change(handle);
     }
 
     for monitor in backend_monitors {
@@ -1522,14 +1551,12 @@ fn handle_backend_event(
             add_window_if_tileable(hwnd, "", handle, engine, ipc_server);
         }
         BackendEvent::WindowDestroyed { hwnd } => {
-            info!("- Window {}", hwnd);
-            // `window_closed` is sent when the state shows that the window is gone (and only
-            // for a window wiri managed), not for every window that is destroyed.
-            engine
+            if engine
                 .write()
-                .window_destroyed_transition(WindowId::new(hwnd));
-            engine.write().remove_window(WindowId::new(hwnd), handle);
-            engine.write().apply_all(handle);
+                .handle_window_destroyed(WindowId::new(hwnd), handle)
+            {
+                info!("- Window {}", hwnd);
+            }
         }
         BackendEvent::WindowShown { hwnd } => {
             // Idempotent: only add+broadcast if this window is not already
@@ -1539,6 +1566,9 @@ fn handle_backend_event(
             // that had an empty title at CREATE time). Without this guard we
             // would add the same HWND to a new column every time.
             add_window_if_tileable(hwnd, "via show/namechange", handle, engine, ipc_server);
+        }
+        BackendEvent::WindowSizeReady { hwnd } => {
+            add_window_if_tileable(hwnd, "via first usable size", handle, engine, ipc_server);
         }
         BackendEvent::WindowHidden { hwnd } => {
             debug!("Window {} hidden", hwnd);
@@ -1560,9 +1590,8 @@ fn handle_backend_event(
                 add_window_if_tileable(hwnd, "via restore", handle, engine, ipc_server);
             }
         }
-        BackendEvent::MonitorConnected { .. } | BackendEvent::MonitorDisconnected { .. } => {
-            sync_monitors_from_backend(handle, engine, ipc_server);
-        }
+        // The backend task refreshes all monitors once the notifications settle.
+        BackendEvent::DisplaysChanged => {}
         BackendEvent::ForegroundChanged { hwnd, stamp } => {
             let window_id = WindowId::new(hwnd);
             let was_managed = engine.read().tiled_windows().contains_key(&window_id);
@@ -1728,6 +1757,26 @@ fn live_window_info(handle: &BackendHandle, hwnd: isize) -> Option<wiri::backend
     Some(window)
 }
 
+fn prepare_window_admission(
+    handle: &BackendHandle,
+    window: wiri::backend::WindowInfo,
+) -> Option<(
+    wiri::backend::WindowInfo,
+    Option<wiri::backend::NativeBoundsSample>,
+)> {
+    // Ask outside the engine lock. WM_GETMINMAXINFO runs on the app's thread,
+    // which can hide, resize, or destroy the candidate while it answers.
+    let native_bounds = handle.native_bounds(window.hwnd);
+    let current = live_window_info(handle, window.hwnd)?;
+    if current.process_id != window.process_id
+        || current.class_name != window.class_name
+        || !should_tile_window(&current)
+    {
+        return None;
+    }
+    Some((current, native_bounds))
+}
+
 fn add_window_if_tileable(
     hwnd: isize,
     source: &str,
@@ -1748,10 +1797,9 @@ fn add_window_if_tileable(
         return false;
     }
 
-    // How narrow can the window be made?  Asked here, once, before the engine lock is
-    // taken (the window answers on its own thread): a terminal that will not go below
-    // 462 px has to get a column that wide, or it lies on top of its neighbour.
-    let native_bounds = handle.native_bounds(hwnd);
+    let Some((window, native_bounds)) = prepare_window_admission(handle, window) else {
+        return false;
+    };
 
     // The check above ran without the write lock: the creation, show and foreground
     // events and the reconcile pass can find the same new window at the same moment.
@@ -1858,48 +1906,14 @@ fn reconcile_visible_windows(
 
 /// Determine if a window should be managed by the tiling engine
 fn should_tile_window(window: &wiri::backend::WindowInfo) -> bool {
-    // Skip windows with empty titles (usually system/utility windows)
-    if window.title.trim().is_empty() {
+    // Skip hidden windows and windows with empty titles (usually utilities).
+    if !window.is_visible || !window.has_tileable_identity() {
         return false;
-    }
-
-    // Skip known shell/system window classes.
-    //
-    // ApplicationFrameWindow is deliberately NOT in this list — in Win 11
-    // most modern apps (including File Explorer itself) run inside that
-    // wrapper, and skipping it makes wiri unable to tile any of them.  The
-    // inner Windows.UI.Core.CoreWindow is still skipped below (correct
-    // granularity — ApplicationFrameWindow is the OUTER top-level we want).
-    let skip_classes = [
-        "Shell_TrayWnd",                               // Taskbar
-        "Shell_SecondaryTrayWnd",                      // Secondary taskbar
-        "Progman",                                     // Desktop
-        "WorkerW",                                     // Desktop worker
-        "Windows.UI.Core.CoreWindow", // UWP shell (inner child of ApplicationFrameWindow)
-        "DV2ControlHost",             // Start menu
-        "NotifyIconOverflowWindow",   // Tray overflow
-        "ToolbarWindow32",            // Toolbars
-        "TaskManagerWindow",          // Task manager
-        "SysListView32",              // List views (desktop icons)
-        "DesktopUserPicture",         // Lock screen
-        "InputIndicator",             // Input indicator
-        "Microsoft.UI.Content.DesktopChildSiteBridge", // WinUI
-        "WireGuard UI - Manage Tunnels", // WireGuard (stubborn, refuses SetWindowPos)
-    ];
-
-    for skip in &skip_classes {
-        if window.class_name.contains(skip) {
-            return false;
-        }
     }
 
     // Also use the more thorough window module filter
     let hwnd = windows::Win32::Foundation::HWND(window.hwnd as *mut std::ffi::c_void);
-    if wiri::window::should_skip_window(hwnd) {
-        return false;
-    }
-
-    window.is_visible
+    !wiri::window::should_skip_window(hwnd)
 }
 
 #[cfg(test)]

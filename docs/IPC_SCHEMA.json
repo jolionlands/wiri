@@ -566,6 +566,21 @@
         {"type":"object","required":["type","data"],"properties":{"type":{"const":"output"},"data":{"type":"object","required":["output","action"],"properties":{"output":{"type":"string"},"action":{"type":["object","string"]}}}}},
 
         {"type":"object","required":["type"],"properties":{"type":{"const":"return_error"}}},
+        {
+          "description": "Read-only pre-show placement preview for a hidden Win32 window.",
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "preview_window_placement" },
+            "window_hwnd": { "type": "integer" },
+            "data": {
+              "type": "object",
+              "required": ["window_hwnd"],
+              "properties": { "window_hwnd": { "type": "integer" } }
+            }
+          },
+          "anyOf": [{ "required": ["window_hwnd"] }, { "required": ["data"] }]
+        },
 
         {
           "description": "Force a window into the tiling layout. Un-floats it if floating. Optionally moves it to the named workspace.",

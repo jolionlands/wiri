@@ -5,17 +5,55 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Leaving fullscreen takes one toggle again. Putting the window frame back made Windows
+### Fullscreen and navigation fixes (2026-12-01)
+
+- **Leaving fullscreen takes one toggle again.** Putting the window frame back made Windows
   report the window, still as big as its monitor, before wiri moved it, and wiri took that
   for the application going fullscreen on its own and put the window straight back. wiri
   now marks its own style changes, like its moves, before making them.
-- Window animations play to the end. Any key release, held-key auto-repeat or mouse
+- **Window animations play to the end.** Any key release, held-key auto-repeat or mouse
   movement used to stop a workspace slide (and open, close and resize animations) at once,
   so letting go of Mod+2 a moment after pressing it, or nudging the mouse, made the slide
   jump. Now only a new key press, a click or the wheel stops one early.
-- Focusing the workspace you are on no longer makes its windows flicker. Holding Mod+number
-  repeats the action, and each repeat hid every window of the workspace and showed it
-  again; a slide to that workspace that is still playing is now left alone.
+- **No flicker when focusing the workspace you are on.** Holding Mod+number repeats the
+  action, and each repeat hid every window of the workspace and showed it again; a slide to
+  that workspace that is still playing is now left alone.
+
+### Keyboard shortcuts guide, one keymap and a calmer Settings (2026-11-30)
+
+- **Shortcut guide.** `Mod+Shift+/` now shows every bound key, grouped by what it does
+  (Focus, Workspaces, Move, Size, Window, Launch and capture, Wiri), in plain words with
+  key caps; opposite directions share a row ("Focus left / right"). The card has a
+  `Mod = Ctrl + Alt` legend, balances its columns to the screen, pages when it must, and
+  keeps short guides in one column. `hotkey-overlay-title` still replaces a row's words,
+  and its Pango markup is painted styled (bold, italic, colour); `null` still hides it.
+  One model (`overlay/shortcut_guide.rs`) feeds the overlay, Settings and
+  `wiri-ctl` (its built-in shortcut table prints the same groups).
+- **Guide toggling fixed.** Pressing the guide's own chord no longer closes it on the
+  modifier press and reopens it on the key: as in niri, any key press closes the guide (a
+  modifier too) and that key is swallowed, and when a modifier closed it the guide stays
+  closed until that modifier is released. Auto-repeat of a key held since the guide opened
+  neither closes it nor toggles it.
+- **Live gates h75 and h89.** `hide-not-bound` now expects the same rows with and without
+  it (the guide never lists unbound placeholders), and the bold-markup ink check measures
+  contrast against the card, since the guide follows the Windows light or dark appearance.
+- **One keymap.** The built-in defaults now match the shipped config, so `extend-defaults`
+  no longer hides different actions under the same keys: `Mod+[` / `Mod+]` set ⅓ / ⅔
+  column widths, `Mod+\` cycles width presets, and `Mod+Shift+T` toggles a tabbed
+  column (`Mod+Up` / `Mod+Down` move between its tabs). Unit tests pin that the
+  defaults agree with `resources/default_config.kdl` and read as a complete guide.
+- **Settings.** Cards for every setting, grouped under headings, with switches,
+  Windows-style choice boxes and framed text fields (accent underline on focus, colour
+  swatches); a Home status card with the one lifecycle button that applies; the
+  everyday shortcuts as key caps; navigation icons; **Refresh** in the page header; a
+  footer with Save (primary only when there is something to save) and Revert. The window
+  opens centered inside the monitor's work area. `--render` falls back to painting the
+  window tree when the desktop is locked or headless; `--render-guide` captures the
+  guide card.
+- **Live gate h80** now checks the guide's rows for its 22-bind config (16 rows, pinned by
+  the unit test `the_live_guide_gate_config_reads_as_sixteen_plain_rows`). This departs
+  from niri's curated 18-action Important Hotkeys list on purpose: the guide lists
+  everything. The overlay's window title stays "Important Hotkeys" for the h21 gates.
 
 ## [0.1.2] — 2026-11-22
 

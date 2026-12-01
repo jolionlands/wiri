@@ -11,8 +11,7 @@ impl OutputId {
         Self(hash)
     }
 
-    /// Return the inner u64 — useful for cross-thread event payloads
-    /// (`BackendEvent::MonitorConnected { id: u64 }`).
+    /// Return the inner u64 for IPC and cross-thread event payloads.
     pub fn as_u64(self) -> u64 {
         self.0
     }
