@@ -5,10 +5,12 @@
 //! smooth and it casts a soft shadow.  No HWND, thread or GDI object survives
 //! dismissal.
 //!
-//! Keys: modifier presses never close it (so pressing its own chord again closes it
-//! instead of closing and reopening).  Escape closes it and is swallowed.  Any other
-//! key closes it *and still does its job*, so a shortcut read off the card works on
-//! the first press.  A click closes it; the wheel pages through a long guide.
+//! Keys, as in niri: any key press closes it, a modifier too, and that key (with its
+//! repeats and its release) is swallowed.  Pressing the guide's own chord again closes it
+//! and keeps it closed: its first modifier closes the guide, and the guide does not
+//! reopen until that modifier is released.  Auto-repeat of a key held since the guide
+//! opened neither closes it nor toggles it.  A click closes it; the wheel pages through a
+//! long guide.
 use crate::overlay::guide_paint::{self, Palette};
 use crate::overlay::shortcut_guide::Guide;
 use crate::settings::theme::{Appearance, Theme};
@@ -105,9 +107,15 @@ impl BindingsCheatsheet {
             }
             return;
         }
-        // The key press that just closed the guide was its own chord: stay closed.
-        if JUST_CLOSED_BY.load(Ordering::Acquire) != 0 {
-            return;
+        // A modifier closed the guide and is still held: this is the rest of the guide's
+        // own chord, so stay closed.  The physical key state is asked, so a release the
+        // hook never saw cannot keep the guide shut.
+        let blocker = REOPEN_BLOCKED_BY.load(Ordering::Acquire);
+        if blocker != 0 {
+            if key_is_down(blocker) {
+                return;
+            }
+            REOPEN_BLOCKED_BY.store(0, Ordering::Release);
         }
         let (work, scale) = focused_work_area();
         let session = Arc::new(Session {
@@ -171,12 +179,21 @@ pub fn get_global_cheatsheet() -> Option<Arc<BindingsCheatsheet>> {
     GLOBAL_CHEATSHEET.lock().clone()
 }
 
-/// Keys whose release must also be swallowed (Escape that closed the guide).
+/// The key that closed the guide: its repeats and its release are swallowed too.
 static CONSUMED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 /// Keys currently held, to tell auto-repeat from a new press.
 static HELD: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-/// The key whose press closed the guide, until it is released.
-static JUST_CLOSED_BY: AtomicU32 = AtomicU32::new(0);
+/// The modifier that closed the guide, until it is released: the rest of the guide's own
+/// chord must not open it again.
+static REOPEN_BLOCKED_BY: AtomicU32 = AtomicU32::new(0);
+
+fn key_is_down(vk: u32) -> bool {
+    // SAFETY: GetAsyncKeyState only reads the key state.
+    unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16 & 0x8000
+            != 0
+    }
+}
 
 fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
@@ -195,26 +212,27 @@ pub fn dismiss_on_key(vk: u32, down: bool) -> bool {
     if CONSUMED[index].load(Ordering::Relaxed) {
         if !down {
             CONSUMED[index].store(false, Ordering::Relaxed);
+            let _ = REOPEN_BLOCKED_BY.compare_exchange(vk, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
         return true;
     }
     if !down {
-        let _ = JUST_CLOSED_BY.compare_exchange(vk, 0, Ordering::AcqRel, Ordering::Relaxed);
-        return false;
-    }
-    if repeat || is_modifier(vk) {
         return false;
     }
     let Some(cs) = get_global_cheatsheet().filter(|cs| cs.is_visible()) else {
         return false;
     };
-    cs.dismiss();
-    if vk == 0x1B {
-        CONSUMED[index].store(true, Ordering::Relaxed);
+    // A key held since before the guide opened (its own chord) repeats: swallow the
+    // repeats so they neither close the guide nor toggle it through the binds.
+    if repeat {
         return true;
     }
-    JUST_CLOSED_BY.store(vk, Ordering::Release);
-    false
+    cs.dismiss();
+    CONSUMED[index].store(true, Ordering::Relaxed);
+    if is_modifier(vk) {
+        REOPEN_BLOCKED_BY.store(vk, Ordering::Release);
+    }
+    true
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -384,7 +402,21 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_and_repeats_never_close_the_guide() {
+    fn releasing_the_modifier_that_closed_the_guide_lets_its_chord_open_it_again() {
+        // Left Ctrl closed the guide: its release is swallowed and clears the block.
+        let vk = 0xA2;
+        CONSUMED[vk as usize].store(true, Ordering::Relaxed);
+        REOPEN_BLOCKED_BY.store(vk, Ordering::Release);
+        assert!(dismiss_on_key(vk, false));
+        assert_eq!(REOPEN_BLOCKED_BY.load(Ordering::Acquire), 0);
+        assert!(!CONSUMED[vk as usize].load(Ordering::Relaxed));
+        // The next press of it, with no guide on screen, is not swallowed.
+        assert!(!dismiss_on_key(vk, true));
+        assert!(!dismiss_on_key(vk, false));
+    }
+
+    #[test]
+    fn with_no_guide_on_screen_no_key_is_swallowed() {
         for vk in [
             0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C,
         ] {

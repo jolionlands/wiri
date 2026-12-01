@@ -16,9 +16,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   One model (`overlay/shortcut_guide.rs`) feeds the overlay, Settings and
   `wiri-ctl` (its built-in shortcut table prints the same groups).
 - **Guide toggling fixed.** Pressing the guide's own chord no longer closes it on the
-  modifier press and reopens it on the key. Modifier presses and auto-repeat never
-  dismiss it; Esc closes it and is swallowed; any other key closes it and still reaches
-  the window.
+  modifier press and reopens it on the key: as in niri, any key press closes the guide (a
+  modifier too) and that key is swallowed, and when a modifier closed it the guide stays
+  closed until that modifier is released. Auto-repeat of a key held since the guide opened
+  neither closes it nor toggles it.
+- **Live gates h75 and h89.** `hide-not-bound` now expects the same rows with and without
+  it (the guide never lists unbound placeholders), and the bold-markup ink check measures
+  contrast against the card, since the guide follows the Windows light or dark appearance.
 - **One keymap.** The built-in defaults now match the shipped config, so `extend-defaults`
   no longer hides different actions under the same keys: `Mod+[` / `Mod+]` set ⅓ / ⅔
   column widths, `Mod+\` cycles width presets, and `Mod+Shift+T` toggles a tabbed
