@@ -344,6 +344,10 @@ pub enum IpcMessage {
         height: u32,
     },
 
+    /// Preview the physical Win32 outer rectangle of a hidden, untracked HWND.
+    #[serde(rename = "preview_window_placement")]
+    PreviewWindowPlacement { window_hwnd: isize },
+
     /// Return all windows currently tracked by the tiling engine.
     #[serde(rename = "window_list")]
     WindowList,
@@ -755,6 +759,9 @@ pub enum IpcMessage {
     /// The version of the running daemon.
     #[serde(rename = "version", alias = "Version")]
     Version,
+    /// Native settings identity; read-only and scoped to this user/session pipe.
+    #[serde(rename = "settings_status")]
+    SettingsStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

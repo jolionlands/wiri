@@ -69,12 +69,15 @@ function H21Capture([string]$tag, [IntPtr]$h) {
         fits_work_area = $fits; visible = [LT]::IsWindowVisible($h)
         cloaked = [LT]::Cloaked($h)
         crop_file = "$tag-overlay.png"; crop_sha256 = $null
+        # The guide's soft shadow shows whatever is behind it; compare the opaque card only.
+        opaque_inset = [int][H21Native]::GetProp($h, 'WiriGuideOpaqueInset').ToInt64()
     }
     $desktop = $null; $crop = $null
     try {
         $desktop = New-Object System.Drawing.Bitmap (Join-Path $D "$tag.png")
         $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
-        $box = New-Object System.Drawing.Rectangle ($r.L - $vs.Left), ($r.T - $vs.Top), ($r.R - $r.L), ($r.B - $r.T)
+        $inset = [Math]::Max(0, $capture.opaque_inset)
+        $box = New-Object System.Drawing.Rectangle ($r.L - $vs.Left + $inset), ($r.T - $vs.Top + $inset), ($r.R - $r.L - 2 * $inset), ($r.B - $r.T - 2 * $inset)
         # Do not clamp an overflowing overlay into a misleading, apparently complete screenshot.
         if ($box.Width -gt 0 -and $box.Height -gt 0 -and $box.Left -ge 0 -and $box.Top -ge 0 -and
             $box.Right -le $desktop.Width -and $box.Bottom -le $desktop.Height) {
@@ -133,6 +136,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class H21Native {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 }
 '@ -ErrorAction Stop

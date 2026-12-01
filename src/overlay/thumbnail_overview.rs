@@ -15,6 +15,9 @@ use crate::layout::overview_geometry::intersect;
 use crate::utils::{Rect, WindowId};
 #[path = "overview_appearance.rs"]
 mod appearance;
+#[cfg(target_os = "windows")]
+#[path = "overview_wallpaper.rs"]
+mod wallpaper;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -252,10 +255,7 @@ fn hit_test(
 /// Clip to the monitor and convert screen -> host coordinates, cropping the
 /// source proportionally. Merely clipping rcDestination would squash previews.
 ///
-/// `clip` is an additional screen-space crop (the tile's workspace rectangle):
-/// niri renders each workspace's windows inside that workspace's own rectangle,
-/// so a column running past the edge is cut there and the crop still shows the
-/// right part of the window.
+/// `clip` is the tile's screen-space viewport within its workspace row.
 #[cfg(any(target_os = "windows", test))]
 fn thumbnail_geometry(
     dst: Rect,
@@ -384,7 +384,12 @@ mod win {
             }
         }
         fn close(&self) {
-            self.closed.store(true, Ordering::Release);
+            {
+                let mut keyboard = crate::input::keyboard::ENGINE.lock();
+                if !self.closed.swap(true, Ordering::AcqRel) {
+                    keyboard.set_overview_open(false);
+                }
+            }
             self.wake();
         }
         fn command(&self, command: OverviewCommand) {
@@ -508,6 +513,7 @@ mod win {
         thumbnails: HashMap<WindowId, Thumbnail>,
         hovered: Option<WindowId>,
         background: Vec<u32>,
+        wallpaper: wallpaper::Cache,
         pointer: crate::overlay::overview_pointer::Pointer,
         dwell_target: Option<i32>,
         /// The one-shot touch long-press timer is armed (only while a touch is held).
@@ -524,25 +530,44 @@ mod win {
         }
     }
     impl Host {
+        fn visible_tile_rect(&self, id: WindowId) -> Option<Rect> {
+            if !self.thumbnails.contains_key(&id) {
+                return None;
+            }
+            let tile = self.scene.tiles.get(&id)?;
+            let visible = intersect(tile.rect?, self.bounds)?;
+            tile.clip
+                .map_or(Some(visible), |clip| intersect(visible, clip))
+        }
+
         fn tiles(&self) -> impl Iterator<Item = (WindowId, Rect)> + '_ {
-            self.scene.tiles.iter().filter_map(|(id, t)| {
-                // Do not select dead/failed DWM sources.
-                if !self.thumbnails.contains_key(id) {
-                    return None;
-                }
-                let rect = t.rect?;
-                // Only the part inside the tile's workspace is clickable.
-                let visible = match t.clip {
-                    Some(clip) => intersect(rect, clip)?,
-                    None => rect,
-                };
-                Some((*id, visible))
-            })
+            self.scene
+                .tiles
+                .keys()
+                .filter_map(|&id| self.visible_tile_rect(id).map(|rect| (id, rect)))
         }
         unsafe fn update(&mut self, hwnd: HWND) {
             let scene = self.session.scene.lock().clone();
-            let background_changed = self.background.is_empty()
-                || self.scene.context != scene.context
+            let wallpaper_changed = scene.context.as_ref().is_some_and(|context| {
+                let session = self.session.clone();
+                self.wallpaper
+                    .update(context.bounds, scene.appearance, move || session.wake())
+            });
+            let shadow_geometry_changed = match (&self.scene.context, &scene.context) {
+                (Some(old), Some(new)) => {
+                    old.bounds != new.bounds
+                        || !old
+                            .workspaces
+                            .iter()
+                            .map(|ws| ws.rect)
+                            .eq(new.workspaces.iter().map(|ws| ws.rect))
+                }
+                (None, None) => false,
+                _ => true,
+            };
+            let background_changed = wallpaper_changed
+                || self.background.is_empty()
+                || shadow_geometry_changed
                 || self.scene.appearance != scene.appearance
                 || self.scene.zoom != scene.zoom;
             self.scene = scene;
@@ -567,6 +592,7 @@ mod win {
                 }
                 keep
             });
+            let mut visible_count = 0;
             for (&id, tile) in &self.scene.tiles {
                 if let std::collections::hash_map::Entry::Vacant(entry) = self.thumbnails.entry(id)
                 {
@@ -600,7 +626,11 @@ mod win {
                     props.fVisible = BOOL(1);
                     props.fSourceClientAreaOnly = BOOL(0);
                 }
-                let _ = DwmUpdateThumbnailProperties(thumbnail.handle, &props);
+                if DwmUpdateThumbnailProperties(thumbnail.handle, &props).is_ok()
+                    && geometry.is_some()
+                {
+                    visible_count += 1;
+                }
             }
             // Session-local properties let the live harness assert real DWM
             // registrations and focus geometry, rather than trusting screenshots.
@@ -609,6 +639,7 @@ mod win {
                 "WiriOverviewThumbnailCount",
                 self.thumbnails.len() as isize,
             );
+            property(hwnd, "WiriOverviewVisibleThumbnailCount", visible_count);
             let focused = self.scene.context.as_ref().and_then(|c| c.focused);
             property(
                 hwnd,
@@ -688,6 +719,12 @@ mod win {
                         .flat_map(|c| c.workspaces.iter().map(|ws| ws.rect)),
                     self.scene.appearance,
                     self.scene.zoom,
+                    self.wallpaper.pixels(),
+                );
+                property(
+                    hwnd,
+                    "WiriOverviewWallpaperLoaded",
+                    self.wallpaper.pixels().is_some() as isize,
                 );
             }
             property(
@@ -729,15 +766,11 @@ mod win {
                     );
                 }
                 if let Some(id) = self.hovered.filter(|id| Some(*id) != context.focused) {
-                    if let Some(rect) = self.scene.tiles.get(&id).and_then(|t| t.rect) {
+                    if let Some(rect) = self.visible_tile_rect(id) {
                         ring(dc, local(rect, self.bounds), HOVER, 2);
                     }
                 }
-                if let Some(rect) = context
-                    .focused
-                    .and_then(|id| self.scene.tiles.get(&id))
-                    .and_then(|t| t.rect)
-                {
+                if let Some(rect) = context.focused.and_then(|id| self.visible_tile_rect(id)) {
                     ring(dc, local(rect, self.bounds), FOCUS, 4);
                 }
             }
@@ -843,6 +876,7 @@ mod win {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: PCWSTR(name.as_ptr()),
                 ..Default::default()
             };
@@ -870,6 +904,7 @@ mod win {
             thumbnails: HashMap::new(),
             hovered: None,
             background: Vec::new(),
+            wallpaper: Default::default(),
             pointer: Default::default(),
             dwell_target: None,
             long_press_armed: false,
@@ -899,6 +934,10 @@ mod win {
         refresh(&mut *host, hwnd);
         if !session.closed.load(Ordering::Acquire) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut keyboard = crate::input::keyboard::ENGINE.lock();
+            if !session.closed.load(Ordering::Acquire) {
+                keyboard.set_overview_open(true);
+            }
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -909,6 +948,8 @@ mod win {
         if IsWindow(hwnd).as_bool() {
             let _ = DestroyWindow(hwnd);
         }
+        session.hwnd.store(0, Ordering::Release);
+        session.close();
     }
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if msg == WM_NCCREATE {

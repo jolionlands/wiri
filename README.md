@@ -43,7 +43,7 @@ Download prebuilt binaries for x86_64 and ARM64 Windows from the [latest release
 | | |
 | :---: | :---: |
 | ![The overview: workspaces zoomed out](docs/assets/shot-overview.png)<br>**Overview.** The workspaces zoomed out, with live window thumbnails. Toggle it with `Ctrl+Alt+Space`. | ![A tabbed column](docs/assets/shot-tabbed.png)<br>**Tabbed column.** A tab indicator sits on the column's edge, and the second window is the one shown. |
-| ![A focused window with a focus ring and border](docs/assets/shot-decorated.png)<br>**Focus ring and border.** The focused window gets a coloured ring and border. The others keep a grey frame. | ![The Important Hotkeys overlay](docs/assets/shot-hotkeys.png)<br>**Important Hotkeys.** The overlay lists the bound keys and what they do. Any key or click closes it. |
+| ![A focused window with a focus ring and border](docs/assets/shot-decorated.png)<br>**Focus ring and border.** The focused window gets a coloured ring and border. The others keep a grey frame. | ![The keyboard shortcuts guide](docs/assets/shot-hotkeys.png)<br>**Keyboard shortcuts.** `Mod+Shift+/` shows every bound key, grouped by what it does, as key caps. Any key closes it. |
 | ![A workspace switch in progress](docs/assets/shot-workspace-slide.png)<br>**Workspace switch.** Caught mid-animation: the windows slide as the workspace changes. | ![Three tiled columns with gaps](docs/assets/shot-three-windows.png)<br>**Columns on the strip.** Three columns with gaps. The focused window has a blue ring. |
 
 Screenshots come from the live desktop test harness on a 1366×768 display.
@@ -61,11 +61,11 @@ cargo build --release
 .\target\release\wiri.exe
 ```
 
-The build produces `target\release\wiri.exe` (the window manager) and `target\release\wiri-ctl.exe` (the command-line client). There is no installer, so copy them to any folder on your PATH.
+The build produces `wiri.exe` (the window manager), `wiri-ctl.exe` (the command-line client), and `wiri-settings.exe` (native configuration). Open Settings to configure Wiri before starting window management. This branch also builds a per-user Windows installer with Start Menu shortcuts, repair and removal: see [Windows setup](docs/WINDOWS-SETUP.md). Public v0.1.0 downloads contain the earlier two-binary portable release; the setup/settings build has not been published there.
 
-A tray icon appears. Open a few apps, and each one joins the current workspace's strip. To quit, run `wiri-ctl quit`, use the tray menu, or press `Ctrl+Alt+Shift+Q`. To start wiri with Windows, run `wiri.exe --register-startup`. It writes only to your per-user Run key.
+A tray icon appears when the manager runs. Click it to open Settings; the context menu retains the other commands. To quit, run `wiri-ctl quit`, use the tray menu, or press `Ctrl+Alt+Shift+Q`. Turn on **Start with Windows** on the Settings Home page for the selected config. The daemon's CLI alternative is `wiri.exe --register-autostart`; it writes only to your per-user Run key.
 
-wiri reads its config from `%APPDATA%\wiri\config.kdl`. Edit the file and save, and wiri reloads it. The full walkthrough is in [docs/QUICKSTART.md](docs/QUICKSTART.md).
+wiri normally reads `%APPDATA%\wiri\config.kdl`. Use [native Settings](docs/NATIVE-SETTINGS.md) for common changes, or edit the KDL directly. The full walkthrough is in [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 ## Default key bindings
 
@@ -79,6 +79,9 @@ All defaults use **Ctrl+Alt** as the modifier, and you can remap any of them in 
 | `Ctrl+Alt+H/L` | Scroll the view left / right (vim-keys) |
 | `Ctrl+Alt+1..9` | Switch to workspace N |
 | `Ctrl+Alt+Space` | Toggle overview (zoom out) |
+| `←` / `→` in overview | Focus columns and scroll along the workspace |
+| `↑` / `↓` in overview | Focus the previous or next workspace |
+| `Enter` / `Esc` in overview | Open the selection or close the overview |
 | ``Ctrl+Alt+` `` | Focus the previous window |
 | `Ctrl+Alt+F` | Toggle fullscreen |
 | `Ctrl+Alt+T` | Toggle floating |

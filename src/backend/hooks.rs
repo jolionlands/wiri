@@ -224,6 +224,7 @@ unsafe extern "system" fn winevent_proc(
             });
         }
         0x0003 => {
+            crate::backend::message_loop::settings_foreground_changed();
             // EVENT_SYSTEM_FOREGROUND. Preserve occurrence time before any other
             // work; callback delivery and the backend consumer can both lag.
             let stamp = ForegroundStamp::from_win_event(
@@ -277,6 +278,7 @@ unsafe extern "system" fn winevent_proc(
         0x8000 => {
             // EVENT_OBJECT_CREATE
             let info = WindowInfo::new(hwnd);
+            track_waiting_for_size(&info);
             backend.send_event(BackendEvent::WindowCreated {
                 hwnd: hwnd.0 as isize,
             });
@@ -288,6 +290,7 @@ unsafe extern "system" fn winevent_proc(
             // Prune LAST_LOCATION entry for closed windows (Bug #6)
             LAST_LOCATION.lock().remove(&hwnd_isize);
             SIZE_CLASS.lock().remove(&hwnd_isize);
+            WAITING_FOR_SIZE.lock().remove(&hwnd_isize);
             // Also drop urgent flag — destroyed windows can't be flashing.
             URGENT_WINDOWS.lock().remove(&hwnd_isize);
             backend.send_event(BackendEvent::WindowDestroyed { hwnd: hwnd_isize });
@@ -307,12 +310,14 @@ unsafe extern "system" fn winevent_proc(
             // created hidden and only now made visible), insert it fresh.
             let hwnd_isize = hwnd.0 as isize;
             let mut info = WindowInfo::new(hwnd);
+            track_waiting_for_size(&info);
             info.is_visible = true;
             backend.update_window(hwnd_isize, info);
             backend.send_event(BackendEvent::WindowShown { hwnd: hwnd_isize });
         }
         EVENT_OBJECT_HIDE => {
             // EVENT_OBJECT_HIDE
+            WAITING_FOR_SIZE.lock().remove(&(hwnd.0 as isize));
             if let Some(mut info) = backend.get_window(hwnd.0 as isize) {
                 info.is_visible = false;
                 backend.update_window(hwnd.0 as isize, info.clone());
@@ -346,6 +351,10 @@ unsafe extern "system" fn winevent_proc(
             // its own is reported at once: the throttle below drops events, and the one that
             // is dropped can be the last of the burst.
             detect_size_class_change(&backend, hwnd);
+
+            // A window may be shown at zero size and set its first usable bounds later,
+            // without another SHOW or NAMECHANGE. The resize throttle must not drop that edge.
+            let size_ready = take_first_usable_size(hwnd);
 
             // Throttle: skip if we processed a location change for this
             // window in the last 200ms. These fire 100s of times per second
@@ -407,6 +416,9 @@ unsafe extern "system" fn winevent_proc(
                     backend.update_window(hwnd_isize, info);
                 }
             }
+            if size_ready {
+                backend.send_event(BackendEvent::WindowSizeReady { hwnd: hwnd_isize });
+            }
         }
         0x800C => {
             // EVENT_OBJECT_NAMECHANGE
@@ -419,6 +431,7 @@ unsafe extern "system" fn winevent_proc(
             let hwnd_isize = hwnd.0 as isize;
             if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(hwnd).as_bool() } {
                 let info = WindowInfo::new(hwnd);
+                track_waiting_for_size(&info);
                 backend.update_window(hwnd_isize, info);
                 backend.send_event(BackendEvent::WindowTitleChanged { hwnd: hwnd_isize });
                 backend.send_event(BackendEvent::WindowShown { hwnd: hwnd_isize });
@@ -431,6 +444,30 @@ unsafe extern "system" fn winevent_proc(
 use crate::utils::Rect as UtilRect;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+
+/// Visible windows last observed before they had a usable native rectangle.
+static WAITING_FOR_SIZE: LazyLock<Mutex<HashSet<isize>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn track_waiting_for_size(info: &WindowInfo) {
+    let mut waiting = WAITING_FOR_SIZE.lock();
+    if info.is_visible && !crate::window::has_tileable_area(info.bounds.size.w, info.bounds.size.h)
+    {
+        waiting.insert(info.hwnd);
+    } else {
+        waiting.remove(&info.hwnd);
+    }
+}
+
+fn take_first_usable_size(hwnd: HWND) -> bool {
+    let id = hwnd.0 as isize;
+    let mut waiting = WAITING_FOR_SIZE.lock();
+    waiting.contains(&id)
+        && crate::window::get_window_bounds(hwnd)
+            .is_some_and(|bounds| crate::window::has_tileable_area(bounds.size.w, bounds.size.h))
+        && waiting.remove(&id)
+}
+
 /// Per-window location throttle state: (last_processed_time, last_known_rect)
 static LAST_LOCATION: LazyLock<Mutex<HashMap<isize, (std::time::Instant, UtilRect)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -478,23 +515,32 @@ fn detect_size_class_change(backend: &BackendHandle, hwnd: HWND) {
             .map_or(false, |monitor| covers_monitor(frame, monitor.bounds)),
         None => false,
     };
-    let now = SizeClass {
-        zoomed,
-        covers_monitor: covers,
-    };
     let changed = {
         let mut seen = SIZE_CLASS.lock();
-        let previous = seen.insert(hwnd_isize, now);
-        match previous {
-            Some(previous) => previous != now,
-            None => zoomed || covers,
-        }
-    };
-    if changed {
-        backend.send_event(BackendEvent::WindowSizeClassChanged {
-            hwnd: hwnd_isize,
+        // Windows may temporarily size a tiled app to the entire display while the
+        // shell is repositioning windows. Keep the prior coverage through that burst.
+        let covers = if backend.display_change_deadline().is_some() {
+            seen.get(&hwnd_isize)
+                .is_some_and(|prior| prior.covers_monitor)
+        } else {
+            covers
+        };
+        let now = SizeClass {
             zoomed,
             covers_monitor: covers,
+        };
+        let previous = seen.insert(hwnd_isize, now);
+        let changed = match previous {
+            Some(previous) => previous != now,
+            None => zoomed || covers,
+        };
+        changed.then_some(now)
+    };
+    if let Some(now) = changed {
+        backend.send_event(BackendEvent::WindowSizeClassChanged {
+            hwnd: hwnd_isize,
+            zoomed: now.zoomed,
+            covers_monitor: now.covers_monitor,
         });
     }
 }
@@ -613,41 +659,9 @@ pub fn clear_backend() {
     *BACKEND_STORAGE.lock() = None;
 }
 
-/// Re-enumerate displays and emit `MonitorConnected` events for each detected
-/// monitor. Called from the hotkey-window message loop when WM_DISPLAYCHANGE
-/// fires. The main event handler diffs the result against the engine's
-/// registered monitors and adds/removes as needed.
+/// Record the display change before any subsequent window rectangles are interpreted.
 pub fn notify_display_change() {
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC};
-
-    // Snapshot current monitors via EnumDisplayMonitors; each hit emits an event
-    // through the BackendHandle. We don't try to detect which monitor went away
-    // here — the main handler does a diff against the engine's registered set.
-    unsafe extern "system" fn enum_proc(
-        hmonitor: windows::Win32::Graphics::Gdi::HMONITOR,
-        _hdc: HDC,
-        _rect: *mut RECT,
-        _lparam: LPARAM,
-    ) -> BOOL {
-        if let Some(info) = super::MonitorInfo::from_hmonitor(hmonitor) {
-            if let Some(backend) = BACKEND_STORAGE.lock().as_ref() {
-                backend.send_event(BackendEvent::MonitorConnected {
-                    id: info.id.as_u64(),
-                });
-            }
-        }
-        BOOL(1)
-    }
-
-    unsafe {
-        let _ = EnumDisplayMonitors(HDC::default(), None, Some(enum_proc), LPARAM(0));
-    }
-
-    // Also fire a synthetic MonitorDisconnected so the main handler runs its
-    // diff pass and unregisters any monitors that vanished. The event handler
-    // ignores the `id` field on Disconnected (it diffs the full set).
     if let Some(backend) = BACKEND_STORAGE.lock().as_ref() {
-        backend.send_event(BackendEvent::MonitorDisconnected { id: 0 });
+        backend.send_event(BackendEvent::DisplaysChanged);
     }
 }

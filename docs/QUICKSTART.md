@@ -110,11 +110,13 @@ wiri-ctl windows --json | jq '.result'  # raw JSON
 ```powershell
 wiri-ctl --help          # see all commands
 # wiri itself can register/unregister itself in the user Run key:
-.\target\release\wiri.exe --register-startup
+.\target\release\wiri.exe --register-autostart
 ```
 
 The startup helper writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 and never touches HKLM.
+
+With the setup/settings build, prefer **Wiri Settings → Home → Start with Windows**. Save changes registers the matching daemon and selected absolute config path. Opening Settings does not start the window manager. See [Windows setup](WINDOWS-SETUP.md) and [native Settings](NATIVE-SETTINGS.md).
 
 ## Where to next
 

@@ -151,6 +151,7 @@ animations {
 // }
 // ───────────────────────────────────────────────────────────────────────────
 // Keybindings.  `Mod` is Ctrl+Alt unless `input { mod-key }` says otherwise.
+// Mod+Shift+/ shows every shortcut on screen, grouped by what it does.
 //
 // These binds are added to wiri's built-in defaults by the `extend-defaults` line in
 // `binds {}` below (a bind here wins when it uses the same keys as a built-in one).
@@ -184,6 +185,9 @@ binds {
     Mod+Return hotkey-overlay-title="Open a Terminal" { spawn-sh "start wt.exe || start powershell.exe"; }
     Mod+F { fullscreen-window; }
     Mod+T { toggle-window-floating; }
+    // Tabbed column: the column's windows share its full height as tabs.  Mod+Up and
+    // Mod+Down then move between the tabs.
+    Mod+Shift+T { toggle-column-tabbed-display; }
 
     // Infinite scroll (scrolls the view; focus follows)
     Mod+H { scroll-left; }
