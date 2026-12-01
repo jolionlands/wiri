@@ -21,6 +21,8 @@ pub struct Palette {
     pub key_edge: u32,
     pub mod_fill: u32,
     pub mod_border: u32,
+    /// Text that acts when clicked (the guide's "Open Wiri Settings").
+    pub link: u32,
     pub shadow: u8,
     pub high_contrast: bool,
 }
@@ -72,6 +74,7 @@ impl Palette {
                 key_edge: text,
                 mod_fill: base,
                 mod_border: accent,
+                link: text,
                 shadow: 0,
                 high_contrast: true,
             };
@@ -87,6 +90,8 @@ impl Palette {
             key_edge: mix(base, 0, if dark { 0.45 } else { 0.22 }),
             mod_fill: mix(base, accent, if dark { 0.26 } else { 0.12 }),
             mod_border: mix(base, accent, if dark { 0.60 } else { 0.45 }),
+            // The accent, pulled toward the text colour until it reads on the card.
+            link: mix(accent, text, if dark { 0.30 } else { 0.18 }),
             shadow: if dark { 120 } else { 64 },
             high_contrast: false,
         }
@@ -753,6 +758,9 @@ pub struct Card {
     pub pages: usize,
     /// Distance from the bitmap edge to the card (the shadow's room).
     pub margin: i32,
+    /// Where the footer's "Open Wiri Settings  S" sits, in bitmap pixels
+    /// (left, top, right, bottom), padded for an easy click.
+    pub settings_hint: (i32, i32, i32, i32),
 }
 
 /// Render the guide card for a work area of `max_w` x `max_h` device pixels.
@@ -831,7 +839,22 @@ pub fn render_card(
         let header_w = m.width(FontKind::Title, title)
             + d.col_gap
             + legend.as_ref().map(|(_, w)| *w).unwrap_or(0);
-        let inner_w = (n as i32 * col_w + (n as i32 - 1) * d.col_gap).max(header_w);
+        // The footer's close/page hint and "Open Wiri Settings  S" must fit as well.
+        let hint = if pages > 1 {
+            format!("Scroll for more: page {} of {}", page + 1, pages)
+        } else {
+            "Press any key to close".to_string()
+        };
+        let link_text = "Open Wiri Settings";
+        let s_cap_w = (m.width(FontKind::Key, "S") + 2 * d.cap_pad).max(d.cap_min);
+        let footer_w = m.width(FontKind::Small, &hint)
+            + d.col_gap
+            + m.width(FontKind::Small, link_text)
+            + 2 * d.cap_gap
+            + s_cap_w;
+        let inner_w = (n as i32 * col_w + (n as i32 - 1) * d.col_gap)
+            .max(header_w)
+            .max(footer_w);
         let card_w = (inner_w + 2 * d.pad_x).min(room_w);
         let card_h = (chrome_h + content_h).min(room_h);
         let (w, h) = (card_w + 2 * d.margin, card_h + 2 * d.margin);
@@ -930,6 +953,36 @@ pub fn render_card(
                 }
             }
         }
+        // Footer: the close/page hint on the left; "Open Wiri Settings  S" on the right
+        // (the S key or a click there opens Settings on its shortcuts page).
+        let footer_y = d.margin + card_h - d.pad_bottom - d.footer_h;
+        let s_cap_x = right - s_cap_w;
+        let s_cap_top = footer_y + (d.footer_h - d.cap_h) / 2;
+        let link_right = s_cap_x - 2 * d.cap_gap;
+        let link_left = link_right - m.width(FontKind::Small, link_text);
+        {
+            let (l, t, line) = (s_cap_x as f64, s_cap_top as f64, d.line as f64);
+            if !p.high_contrast {
+                c.round_rect(
+                    l,
+                    t + line,
+                    l + s_cap_w as f64,
+                    t + d.cap_h as f64 + line,
+                    d.cap_radius,
+                    p.key_edge,
+                    None,
+                );
+            }
+            c.round_rect(
+                l,
+                t,
+                l + s_cap_w as f64,
+                t + d.cap_h as f64,
+                d.cap_radius,
+                p.key_fill,
+                Some((p.key_border, line)),
+            );
+        }
         draw_columns(
             &mut c, &m.fonts, &m, &d, p, sections, &shown, left, content_y, col_w,
         );
@@ -949,12 +1002,6 @@ pub fn render_card(
         for (kind, s, r, color, flags) in legend_texts {
             c.text(&m.fonts, kind, &s, r, color, flags);
         }
-        let footer_y = d.margin + card_h - d.pad_bottom - d.footer_h;
-        let hint = if pages > 1 {
-            format!("Scroll for more: page {} of {}", page + 1, pages)
-        } else {
-            "Press any key to close".to_string()
-        };
         let footer = RECT {
             left,
             top: footer_y,
@@ -965,10 +1012,35 @@ pub fn render_card(
         c.text(
             &m.fonts,
             FontKind::Small,
-            "Change shortcuts in Wiri Settings",
-            footer,
-            p.muted,
+            link_text,
+            RECT {
+                left: link_left,
+                top: footer_y,
+                right: link_right,
+                bottom: footer_y + d.footer_h,
+            },
+            p.link,
             DT_RIGHT,
+        );
+        c.text(
+            &m.fonts,
+            FontKind::Key,
+            "S",
+            RECT {
+                left: s_cap_x,
+                top: s_cap_top,
+                right: s_cap_x + s_cap_w,
+                bottom: s_cap_top + d.cap_h,
+            },
+            p.text,
+            DT_CENTER,
+        );
+        let reach = d.cap_gap * 2;
+        let settings_hint = (
+            link_left - reach,
+            s_cap_top.min(footer_y) - reach,
+            right + reach,
+            (s_cap_top + d.cap_h).max(footer_y + d.footer_h) + reach,
         );
         let _ = GdiFlush();
         finish_card(
@@ -989,6 +1061,7 @@ pub fn render_card(
             pixels,
             pages,
             margin: d.margin,
+            settings_hint,
         })
     }
 }

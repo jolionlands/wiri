@@ -398,6 +398,7 @@ pub const COMMON_ACTIONS: &[&str] = &[
     "fullscreen-window",
     "maximize-column",
     "show-hotkey-overlay",
+    "open-settings",
     "toggle-overview",
     "close-window",
 ];
