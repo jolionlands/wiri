@@ -91,6 +91,8 @@ const NEW_RULE: usize = 129;
 const HOME_SURFACE: usize = 130;
 const GUIDE_HOME: usize = 131;
 const GUIDE_FULL: usize = 132;
+/// The guide's `[Mod] = [Ctrl] + [Alt]` keycaps beside a shortcuts heading.
+const MOD_LEGEND: usize = 133;
 const ALL_SHORTCUTS: usize = 143;
 const FIELD_BASE: usize = 200;
 /// Owner-drawn frame around the edit control whose id is added.
@@ -1519,6 +1521,33 @@ impl App {
         )?;
         Ok(y + height)
     }
+    /// The guide's `[Mod] = [Ctrl] + [Alt]` keycaps at the right of a heading row at `y`,
+    /// `margin` units from the panel's right edge; its text gives screen readers the same
+    /// words.  Returns the width it takes in units (0 when no shortcut uses Mod).
+    unsafe fn mod_legend(&mut self, y: i32, margin: i32) -> Result<i32> {
+        let keys = self
+            .guide
+            .as_ref()
+            .map(|g| g.mod_keys.clone())
+            .unwrap_or_default();
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let dpi = self.dpi.max(96) as i32;
+        let (width_px, _) = guide_paint::legend_size(&keys, dpi as f64 / 96.0);
+        let width = (width_px * 96 + dpi - 1) / dpi + 2;
+        let words = self.mod_line();
+        self.child_ex(
+            w!("STATIC"),
+            &words,
+            SS_OWNERDRAW_STYLE,
+            MOD_LEGEND,
+            (margin, y - 3, width, 30),
+            false,
+            true,
+        )?;
+        Ok(width)
+    }
     fn mod_line(&self) -> String {
         match self.guide.as_ref() {
             Some(g) if !g.mod_keys.is_empty() => format!("Mod is {}", g.mod_keys.join(" + ")),
@@ -1692,14 +1721,7 @@ impl App {
         self.heading_beside("Everyday shortcuts", y, if show_mod { 356 } else { 146 })?;
         self.link_right("See all shortcuts", ALL_SHORTCUTS, y - 4, 130)?;
         if show_mod {
-            self.label(
-                &mod_line,
-                (148, y + 4, 200, 20),
-                self.small_font,
-                false,
-                true,
-                true,
-            )?;
+            self.mod_legend(y, 152)?;
         }
         let rows = self
             .guide
@@ -1729,25 +1751,9 @@ impl App {
     }
     unsafe fn build_shortcuts(&mut self, mut y: i32) -> Result<()> {
         self.guide_y = y;
-        // The note beside the heading only when it fits; narrow windows keep the heading.
-        let show_note = self.wide;
-        self.heading_beside("All shortcuts", y, if show_note { 436 } else { 8 })?;
-        if show_note {
-            let mod_line = self.mod_line();
-            let line = if mod_line.is_empty() {
-                "Mod+Shift+/ shows them anywhere".to_string()
-            } else {
-                format!("{mod_line}. Mod+Shift+/ shows them anywhere")
-            };
-            self.label(
-                &line,
-                (8, y + 4, 420, 20),
-                self.small_font,
-                false,
-                true,
-                true,
-            )?;
-        }
+        // What Mod stands for, as keycaps that follow the Mod key picked above.
+        let legend = self.mod_legend(y, 8)?;
+        self.heading_beside("All shortcuts", y, 16 + legend)?;
         y += 36;
         let sections = self
             .guide
@@ -2750,6 +2756,25 @@ impl App {
             );
             let y = self.scale(82);
             s.rect(lw as i32, y, s.width() - lw as i32, y + lw as i32, c.line);
+        } else if id == MOD_LEGEND {
+            let keys = self
+                .guide
+                .as_ref()
+                .map(|g| g.mod_keys.clone())
+                .unwrap_or_default();
+            let full = RECT {
+                left: 0,
+                top: 0,
+                right: s.width(),
+                bottom: s.height(),
+            };
+            guide_paint::paint_legend(
+                s.dc(),
+                full,
+                &keys,
+                &Palette::on(&self.theme, c.canvas),
+                self.dpi as f64 / 96.0,
+            );
         } else if id == GUIDE_HOME || id == GUIDE_FULL {
             let p = Palette::on(&self.theme, c.surface);
             let inner = RECT {
@@ -4279,9 +4304,15 @@ pub fn self_test(out: &Path) -> Result<()> {
             window.send(mod_field, CBN_SELCHANGE as u16);
             SendMessageW(window.hwnd(), REBUILD, WPARAM(0), LPARAM(0));
             let shown = window.state.borrow().mod_line();
+            let legend = window
+                .state
+                .borrow()
+                .controls
+                .get(&MOD_LEGEND)
+                .map(|hwnd| text(*hwnd));
             ensure!(
-                shown == line,
-                "The shortcut lists did not follow the picked Mod key: {shown:?}, wanted {line:?}"
+                shown == line && legend.as_deref() == Some(line),
+                "The shortcut lists did not follow the picked Mod key: {shown:?} {legend:?}, wanted {line:?}"
             );
         }
         ensure!(
