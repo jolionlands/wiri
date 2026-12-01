@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Settings and tray menu fixes (2026-12-01)
+
+- **Cards keep one width on every page.** The scroll bar used to take its width from the
+  cards on pages that scroll, so cards and controls jumped sideways when you changed page.
+  It now has its own space in the right margin.
+- **Long names and hints wrap instead of being cut off.** In a narrow window a setting's
+  hint used to stop mid-sentence. The card now grows to fit two or three lines, and the page
+  re-flows when you resize the window.
+- **Settings that need a switch appear with it.** Mouse focus delay, depth height and
+  animation speed are hidden while focus follows mouse, 3D depth or animation is off. Their
+  saved values are kept.
+- **Plainer words.** "Add shortcut", "Add rule" and "Update rule" replace "Stage", and the
+  notes on Displays and Diagnostics are shorter. Home no longer repeats the menu as buttons.
+- **The tray menu's "Focus previous window" focuses the previous window.** It used to hide
+  every tiled window, like Show/Hide.
+- **"Capture focused window" in the tray captures the window Wiri has focused.** Clicking
+  the tray icon makes the taskbar the foreground window, which is what it captured before.
+- **The tray menu follows the Windows theme**, so it is dark in dark mode, and its items use
+  sentence case. About shows the right project link.
+
 ## [0.2.0] — 2026-12-01
 
 Native Settings app, a shortcut guide that lists every bound key, optional 3D depth, wheel and

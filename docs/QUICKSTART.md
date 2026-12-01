@@ -85,7 +85,7 @@ notepad $env:APPDATA\wiri\config.kdl
 ```
 
 The config is hot-reloaded on save (~100 ms debounce).  Or right-click
-the tray icon → *Reload Config*.
+the tray icon → *Reload config*.
 
 ## 6. Drive it from scripts
 
