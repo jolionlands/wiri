@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fullscreen and navigation fixes (2026-12-01)
+
+- **Leaving fullscreen takes one toggle again.** Putting the window frame back made Windows
+  report the window, still as big as its monitor, before wiri moved it, and wiri took that
+  for the application going fullscreen on its own and put the window straight back. wiri
+  now marks its own style changes, like its moves, before making them.
+- **An application that goes fullscreen right after wiri moved it is followed.** Focusing a
+  window and pressing F11 at once (or a video going fullscreen as its window scrolls into
+  view) fell inside the moment wiri ignores the echo of its own move, so wiri never noticed
+  and the next layout put the window back on its tile. The echo is now compared with the
+  frame wiri asked for, and a fullscreen or maximized state wiri did not ask for is
+  reported.
+- **Window animations play to the end.** Any key release, held-key auto-repeat or mouse
+  movement used to stop a workspace slide (and open, close and resize animations) at once,
+  so letting go of Mod+2 a moment after pressing it, or nudging the mouse, made the slide
+  jump. Now only a new key press, a click or the wheel stops one early.
+- **No flicker when focusing the workspace you are on.** Holding Mod+number repeats the
+  action, and each repeat hid every window of the workspace and showed it again; a slide to
+  that workspace that is still playing is now left alone.
+
 ### 3D depth, wheel and touchpad navigation, Settings from the guide (2026-11-30)
 
 - **3D depth** (`layout { depth { ... } }`, a wiri extension; the shipped config turns it on,
@@ -15,9 +35,6 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and dimmer. `lift 0.25-3` sets how high windows float, and `light-edge`, `motion` and
   `overview` switch the parts off. A configured `shadow {}` becomes the look of the other
   windows. Settings has **3D depth** and **Depth height** under Layout > Depth.
-- **Animations finish.** A composited transition (the workspace slide, window open and close)
-  was cut short by any input event, including releasing the keys that started it or moving
-  the pointer. Now only a key press, a click or the wheel ends one.
 - **Wheel navigation.** With `extend-defaults`, Mod+wheel switches workspace (one step per
   flick) and Mod+Shift+wheel or a sideways wheel moves the focus between columns, as in niri's
   default config. The shipped config writes them out; a config bind on the same trigger wins.
