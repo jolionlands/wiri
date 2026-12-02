@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Start-up guide (2026-12-01)
+
+- **The shortcut guide shown at start-up is no longer skipped now and then.** It could open a
+  moment before Wiri had registered its shortcuts, find none to list, and stay closed. It now
+  waits up to two seconds for them.
+
 ### Shortcuts follow the config (2026-12-01)
 
 - **Settings shows shortcuts with the Mod key you just picked.** Changing the Mod key updates
