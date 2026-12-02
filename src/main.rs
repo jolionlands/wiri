@@ -730,6 +730,13 @@ async fn run() -> Result<()> {
             }
         );
     } else {
+        // The hotkey thread registers the shortcuts while start-up goes on.  Usually they
+        // are there by now, but not always (the guide once opened with 0 rows 0.2 s before
+        // "Hotkeys: 71/74 registered"), so give it a moment rather than show nothing.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !wiri::backend::message_loop::has_bindings() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let rows = wiri::backend::message_loop::show_hotkey_overlay(&engine);
         if rows == 0 {
             warn!("Hotkey overlay: no bindings to show at startup");
