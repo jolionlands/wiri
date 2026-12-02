@@ -718,11 +718,71 @@ pub fn gather_skip_facts(hwnd: HWND) -> SkipFacts {
 
 /// Why `hwnd` must not be tiled, or `None` when it may be.
 pub fn skip_reason(hwnd: HWND) -> Option<&'static str> {
+    if source_placement_bound(hwnd.0 as isize) {
+        return Some("Desktop Islands owns this source window's placement");
+    }
     classify_skip(&gather_skip_facts(hwnd))
+}
+
+/// The source adapter owns this exact HWND until it has restored the original
+/// styles, position and window region. Other windows of its game remain ordinary.
+pub fn source_placement_bound(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetAncestor, GetClassNameW, GetPropW, GetWindowLongW,
+        GetWindowThreadProcessId, GA_PARENT, GWL_STYLE, WS_CHILD,
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        if !GetPropW(
+            hwnd,
+            windows::core::w!("DesktopIslands.SourceWindow.Binding.v1"),
+        )
+        .0
+        .is_null()
+        {
+            return true;
+        }
+        if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0 {
+            return false;
+        }
+        // A native wallpaper reuses the game's HWND as an Explorer child.
+        // Screen coordinates cannot be applied to this parent-relative window.
+        let parent = GetAncestor(hwnd, GA_PARENT);
+        let mut class = [0_u16; 32];
+        let len = GetClassNameW(parent, &mut class).max(0) as usize;
+        if !matches!(
+            String::from_utf16_lossy(&class[..len]).as_str(),
+            "Progman" | "WorkerW"
+        ) {
+            return false;
+        }
+        let Ok(progman) = FindWindowW(windows::core::w!("Progman"), None) else {
+            return false;
+        };
+        let mut shell_pid = 0;
+        let mut parent_pid = 0;
+        let mut game_pid = 0;
+        GetWindowThreadProcessId(progman, Some(&mut shell_pid)) != 0
+            && GetWindowThreadProcessId(parent, Some(&mut parent_pid)) != 0
+            && shell_pid == parent_pid
+            && GetWindowThreadProcessId(hwnd, Some(&mut game_pid)) != 0
+            && game_pid != shell_pid
+    }
 }
 
 pub fn should_skip_window(hwnd: HWND) -> bool {
     skip_reason(hwnd).is_some()
+}
+
+pub fn source_is_top_level(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowLongW, GA_ROOT, GWL_STYLE, WS_CHILD,
+    };
+    let hwnd = HWND(hwnd as *mut _);
+    unsafe {
+        GetAncestor(hwnd, GA_ROOT) == hwnd
+            && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0
+    }
 }
 
 fn is_dwm_cloaked(hwnd: HWND) -> bool {

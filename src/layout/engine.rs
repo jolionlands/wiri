@@ -75,6 +75,7 @@ mod recent;
 mod rule_effects;
 mod rule_policy;
 mod self_resize;
+mod source_placement;
 mod strip_model;
 mod tabs;
 mod transitions;
@@ -733,6 +734,7 @@ pub struct TilingEngine {
     /// Windows the user minimized, with the place they come back to.  They stay in
     /// `tiled_windows` (wiri still knows them) but are in no column.
     minimized: HashMap<WindowId, MinimizedWindow>,
+    held_sources: HashMap<WindowId, source_placement::HeldSource>,
     /// The monitors that were unplugged, until they come back (or for good: the windows
     /// they held are on another monitor meanwhile).
     unplugged: HashMap<OutputId, UnpluggedMonitor>,
@@ -961,6 +963,7 @@ impl TilingEngine {
             float_memory: HashMap::new(),
             float_seq: 0,
             minimized: HashMap::new(),
+            held_sources: HashMap::new(),
             window_sizing: HashMap::new(),
             saved_styles: HashMap::new(),
             saved_ex_styles: HashMap::new(),
@@ -2090,6 +2093,7 @@ impl TilingEngine {
     }
 
     pub fn remove_window(&mut self, window_id: WindowId, backend: &BackendHandle) {
+        self.held_sources.remove(&window_id);
         crate::input::low_level_hook::cancel_window_grab(window_id);
         self.native_clips.remove(window_id);
         // Preserve a tabbed column's sizing before deleting its former owner.
@@ -2918,6 +2922,7 @@ impl TilingEngine {
         backend: &BackendHandle,
         activate_focus: bool,
     ) {
+        self.refresh_source_placements(backend);
         self.note_focused_workspace();
         self.refresh_strip_widths(output_id);
         // After `restore_all` nothing is laid out any more (see `shut_down`).
@@ -3208,7 +3213,9 @@ impl TilingEngine {
         let mut requested_tile_widths: HashMap<WindowId, i32> = HashMap::new();
 
         for (window_id, rect) in positions {
-            if self.native_move_resize_active(window_id) {
+            if self.native_move_resize_active(window_id)
+                || crate::window::source_placement_bound(window_id.as_isize())
+            {
                 continue;
             }
             // niri-parity thumbnail overview: route every tile's rect
@@ -3548,6 +3555,9 @@ impl TilingEngine {
             // falls back to one-by-one inside set_window_positions_batched.
             for (hwnd, inset_rect, _, window_id) in &batch_positions {
                 if !positioned.contains(hwnd) {
+                    if crate::window::source_placement_bound(*hwnd) {
+                        continue;
+                    }
                     let failures = self.failed_position.entry(*window_id).or_insert(0);
                     *failures = failures.saturating_add(1);
                     if *failures >= MAX_POSITION_FAILURES {
@@ -3708,7 +3718,7 @@ impl TilingEngine {
     /// focus target, from the layout pass.  A refusal (foreground lock) is
     /// logged once here and never retried until the focus target changes again.
     fn activate_now(&mut self, wid: WindowId, backend: &BackendHandle) {
-        if self.activation_suppressed {
+        if self.activation_suppressed || self.source_is_held(wid) {
             return;
         }
         self.remember_action_focus(wid);
@@ -4804,7 +4814,7 @@ impl TilingEngine {
         [foreground, root_owner]
             .into_iter()
             .map(WindowId::new)
-            .find(|wid| self.tiled_windows.contains_key(wid))
+            .find(|wid| self.tiled_windows.contains_key(wid) && !self.source_is_held(*wid))
     }
 
     /// Resolve a managed foreground window (including its owned dialogs), with
@@ -8633,6 +8643,9 @@ impl TilingEngine {
 
         // Restore styles first (un-strips frames if strip_frame was enabled)
         for (window_id, &orig_style) in &self.saved_styles {
+            if crate::window::source_placement_bound(window_id.as_isize()) {
+                continue;
+            }
             let hwnd = HWND(window_id.as_isize() as *mut std::ffi::c_void);
             unsafe {
                 SetWindowLongW(hwnd, GWL_STYLE, orig_style as i32);
