@@ -562,6 +562,10 @@ impl Win32Regions {
     }
 
     fn install(window: WindowId, mut region: Option<OwnedRegion>) -> Result<()> {
+        ensure!(
+            !crate::window::source_placement_bound(window.as_isize()),
+            "source window owns its region"
+        );
         unsafe {
             SetLastError(WIN32_ERROR(0));
         }

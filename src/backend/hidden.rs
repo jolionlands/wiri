@@ -430,6 +430,9 @@ pub fn probe_window(hwnd: isize) -> Option<WindowProbe> {
 /// Show `hwnd` again without activating it (and uncloak it when it was hidden by cloaking:
 /// the wiri that cloaked it may have died, so this does not go by what this run knows).
 fn show_again(hwnd: isize, cloaked: bool) {
+    if crate::window::source_placement_bound(hwnd) {
+        return;
+    }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWNA};
     if cloaked {
