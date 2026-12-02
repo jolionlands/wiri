@@ -798,6 +798,9 @@ pub struct TilingEngine {
     restore_to_floating: HashMap<WindowId, Rect>,
     /// When each fullscreen window went fullscreen.
     fullscreen_since: HashMap<WindowId, std::time::Instant>,
+    /// When wiri last took each window out of a fullscreen it made (giving the window its frame
+    /// back), see `sizing::FULLSCREEN_SETTLE`.
+    fullscreen_left_at: HashMap<WindowId, std::time::Instant>,
     full_config: Option<crate::config::Config>,
     /// Runtime IPC requests are physical, including explicit zero, and survive reloads.
     runtime_reservations: crate::config::Edges<Option<i32>>,
@@ -982,6 +985,7 @@ impl TilingEngine {
             unzoom_pending: HashMap::new(),
             restore_to_floating: HashMap::new(),
             fullscreen_since: HashMap::new(),
+            fullscreen_left_at: HashMap::new(),
             full_config: None,
             runtime_reservations: crate::config::Edges::default(),
             recent: recent::RecentState::default(),
