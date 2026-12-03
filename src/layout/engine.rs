@@ -2120,7 +2120,7 @@ impl TilingEngine {
         self.focus_timestamps.remove(&window_id);
         self.forget_sizing(window_id);
         self.fullscreen_windows.remove(&window_id);
-        self.minimized.remove(&window_id);
+        let minimized = self.minimized.remove(&window_id);
         self.floating_windows.remove(&window_id);
         self.float_homes.remove(&window_id);
         self.float_memory.remove(&window_id);
@@ -2176,6 +2176,10 @@ impl TilingEngine {
                 // scrolled off to the left.
                 self.reveal_focused_column(output_id);
                 self.apply_layout_for_monitor(output_id, backend);
+            } else if let Some(home) = minimized {
+                // A minimized or wallpaper-bound tile is already out of the strip,
+                // but its saved slot counted as an occupant until this close.
+                self.maintain_empty_workspace(home.output);
             }
         }
         self.recent_window_removed(window_id, backend);
