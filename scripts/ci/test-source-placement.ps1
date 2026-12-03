@@ -138,6 +138,69 @@ try {
     $report.recovery_preserved_source = (Bounds $source) -eq $parkedBounds -and
         ($session.Activations($source.window) -eq $activationCount) -and ($null -eq (Find-Tile $source)) -and
         (Find-Tile $peer).layout.pos_in_scrolling_layout[0] -eq 1
+
+    # Leave and return with the helper still owning the source.
+    $originalWorkspace = (Find-Tile $peer).workspace_id
+    $null = Request 'switch_workspace' @{ id = 2 }
+    Wait-Until { !(Visible $peer) } 'Leaving the workspace did not hide the peer.'
+    $report.held_on_another_workspace = (Visible $source) -and (Bounds $source) -eq $parkedBounds
+    $null = Request 'switch_workspace' @{ id = 1 }
+    Wait-Until { Visible $peer } 'Returning to the workspace did not show the peer.'
+    $report.held_after_roundtrip = (Visible $source) -and (Bounds $source) -eq $parkedBounds -and
+        ($session.Activations($source.window) -eq $activationCount) -and ($null -eq (Find-Tile $source))
+
+    # The held source is now the last occupant of its workspace. Its close should
+    # retire the empty workspace and preserve the current peer's workspace ID.
+    $null = Request 'run_action' @{ name = 'move-window-to-workspace'; args = @('--window-id', [string]$peer.window.ToInt64(), '2') }
+    Wait-Until {
+        $tile = Find-Tile $peer
+        $tile.workspace_id -ne $originalWorkspace -and $tile.workspace_id -eq ((Request 'workspaces').workspaces | Where-Object is_focused).id
+    } 'Moving the peer did not focus its destination.'
+    $destination = (Find-Tile $peer).workspace_id
+    Wait-Until { Visible $peer } 'The moved peer did not become visible on its destination.'
+    $report.held_home_retained = $originalWorkspace -in (Request 'workspaces').workspaces.id
+    $session.ReleaseSource($source.window)
+    Wait-Until { (Find-Tile $source).workspace_id -eq $originalWorkspace -and !(Visible $source) } 'The released source did not return to its inactive workspace.'
+    $report.sole_source_slot_after = Slot (Find-Tile $source)
+    $report.peer_visible_after_release = Visible $peer
+    $report.destination_stayed_focused = ((Request 'workspaces').workspaces | Where-Object is_focused).id -eq $destination
+    $null = Request 'switch_workspace' @{ id = 1 }
+    Wait-Until { (Visible $source) -and $session.Edges($source.window)[0] -gt -5000 } 'The released source was missing on return.'
+    $session.ParkSource($source.window)
+    Wait-Until { $null -eq (Find-Tile $source) } 'The source did not park again before close.'
+    $null = Request 'switch_workspace' @{ id = 2 }
+    Wait-Until { Visible $peer } 'The peer was missing before close.'
+    $session.CloseWindow($source.window)
+    if (!$source.process.Wait(4000)) { throw 'The bound source did not close.' }
+    Wait-Until {
+        $report.closed_home_retired = $originalWorkspace -notin (Request 'workspaces').workspaces.id
+        $report.closed_home_retired
+    } 'The empty source workspace survived closing its last bound window.'
+    $report.close_preserved_peer = (Visible $peer) -and (Find-Tile $peer).workspace_id -eq $destination -and
+        ((Request 'workspaces').workspaces | Where-Object is_focused).id -eq $destination
+
+    foreach ($policy in 'active','named') {
+        $null = Request 'switch_workspace' @{ id = 2 }
+        $kept = New-Witness 'WiriLifecycleWitness' @()
+        $windows += $kept
+        Wait-Until { (Find-Tile $kept).workspace_id -and (Find-Tile $kept).workspace_id -ne $destination } 'The witness did not join the empty workspace.'
+        $keptWorkspace = (Find-Tile $kept).workspace_id
+        if ($policy -eq 'named') {
+            $null = Request 'run_action' @{ name = 'set-workspace-name'; args = @('wallpaper-fixture') }
+        }
+        $session.ParkSource($kept.window)
+        Wait-Until { $null -eq (Find-Tile $kept) } 'The witness did not park before its close.'
+        if ($policy -eq 'named') { $null = Request 'switch_workspace' @{ id = 1 } }
+        $session.CloseWindow($kept.window)
+        if (!$kept.process.Wait(4000)) { throw 'The retained-workspace witness did not close.' }
+        $remaining = (Request 'workspaces').workspaces | Where-Object id -eq $keptWorkspace
+        if ($policy -eq 'active') {
+            $report.kept_active_workspace = $remaining.is_focused
+            $null = Request 'switch_workspace' @{ id = 1 }
+        } else {
+            $report.kept_named_workspace = $remaining.name -eq 'wallpaper-fixture' -and !$remaining.is_focused
+        }
+    }
 } finally {
     if ($daemon -and $daemon.Alive) {
         try { $null = Request 'quit'; $null = $daemon.Wait(4000) } catch { Write-Warning $_ }
@@ -156,6 +219,9 @@ if (!$report.new_bound_excluded -or !$report.park_held -or !$report.wallpaper_he
     !$report.release_preserved_workspace -or
     $originalSlot -ne $report.slot_after -or $originalSlot -ne $report.native_slot_after -or
     $report.peer_slot_before -ne $report.peer_slot_after -or $report.forced_cleanup.Count -or
-    !$report.snapshot_revealed_peer -or !$report.focus_revealed_peer -or !$report.recovery_preserved_source) {
+    !$report.snapshot_revealed_peer -or !$report.focus_revealed_peer -or !$report.recovery_preserved_source -or
+    !$report.held_on_another_workspace -or !$report.held_after_roundtrip -or !$report.held_home_retained -or
+    $report.sole_source_slot_after -ne "$originalWorkspace/1,1" -or !$report.peer_visible_after_release -or !$report.destination_stayed_focused -or
+    !$report.close_preserved_peer -or !$report.kept_active_workspace -or !$report.kept_named_workspace) {
     throw 'Private wallpaper placement or slot restoration failed.'
 }
