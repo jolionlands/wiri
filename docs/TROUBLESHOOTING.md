@@ -96,23 +96,21 @@ reason it is not listed by `wiri-ctl test-bindings`.
 
 Two tools help isolate "didn't fire" issues:
 
-1. **`wiri-ctl test-bindings`** — prints every binding the daemon currently
-   has registered with Windows (modifier mask, VK code, action).  If a chord
-   from your config doesn't appear here, `RegisterHotKey` rejected it during
-   startup (typically because another tool already owns it).
+1. **`wiri-ctl test-bindings`** lists the active bindings, including the
+   modifier mask, virtual key and action. With the low-level hook running,
+   a binding can appear here even if its fallback registration failed.
 
-2. **Verbose log of WM_HOTKEY dispatches** — restart wiri with
+2. **Dispatch log** — restart wiri with
    `RUST_LOG=wiri::backend::message_loop=trace .\wiri.exe -v 2>wiri.log`.
-   Every received WM_HOTKEY prints an `HOTKEY id=…` line (they are also in
-   `%LOCALAPPDATA%\wiri\wiri.log`).  If no line shows up when you press the
-   chord, Windows is intercepting it before wiri.
+   Look for `KEYHOOK ->` when the low-level hook dispatches an action and
+   `HOTKEY id=` when Windows delivers it through the fallback. Both appear
+   in `%LOCALAPPDATA%\wiri\wiri.log`.
 
 ### Hotkeys don't fire on ARM64
 
-You have a third-party tool holding the hotkey, or you've enabled
-`MOD_NOREPEAT` somewhere. wiri uses software debouncing on ARM64 (see
-`backend/message_loop.rs`) because `RegisterHotKey` rejects `MOD_NOREPEAT`
-on aarch64. Don't add it back.
+Check the startup log for `FAIL hotkey` and error 1409. It means Windows
+already has a registration for that chord. On ARM64, as on x64, Wiri
+requests `MOD_NOREPEAT` for fallback registrations with `repeat=false`.
 
 Common conflicting tools: AutoHotkey scripts, Windows accessibility shortcuts,
 PowerToys Always-On-Top.
