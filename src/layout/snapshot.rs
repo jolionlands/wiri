@@ -312,8 +312,14 @@ pub fn rebuild_workspaces(
                 continue;
             }
             if let Some(active) = snap_col.tabbed_active {
+                let saved_tab = snap_col
+                    .tiles
+                    .get(active)
+                    .map(|tile| WindowId::new(tile.hwnd));
                 col.display = ColumnDisplay::Tabbed {
-                    active_tab: active.min(col.tiles.len().saturating_sub(1)),
+                    active_tab: saved_tab
+                        .and_then(|window| col.index_of(window))
+                        .unwrap_or_else(|| active.min(col.tiles.len() - 1)),
                 };
             }
             ws.columns.push(col);
