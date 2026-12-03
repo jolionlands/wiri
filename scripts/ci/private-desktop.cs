@@ -48,6 +48,7 @@ public sealed class WiriNativeDesktop : IDisposable {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
@@ -312,6 +313,10 @@ public sealed class WiriNativeDesktop : IDisposable {
     public uint Activations(IntPtr window) {
         RequireOwnedWindow(window);
         return Message(window, 0x8032, IntPtr.Zero, IntPtr.Zero).ToUInt32();
+    }
+    public void HideWindow(IntPtr window) {
+        RequireOwnedWindow(window);
+        if (!ShowWindowAsync(window, 0)) throw new InvalidOperationException("Private window could not be hidden.");
     }
     public void CloseWindow(IntPtr window) {
         RequireOwnedWindow(window);

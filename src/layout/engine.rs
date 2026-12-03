@@ -113,6 +113,19 @@ const CORNER_UNSET: u32 = 0xFFFF_FFFF;
 const CORNER_NOT_ASKED: u32 = 0xFFFF_FFFE;
 
 impl AppliedState {
+    /// An application can hide its window after our last show. Keep pending hides
+    /// intact so the next layout can still post the matching show in order.
+    fn check_native_visibility(&mut self, window: WindowId) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        if self.visible {
+            let hwnd = HWND(window.as_isize() as *mut _);
+            self.visible = unsafe { IsWindowVisible(hwnd).as_bool() }
+                && !crate::backend::cloak::is_cloaked(window.as_isize());
+        }
+    }
+
     fn unset() -> Self {
         Self {
             rect: Rect::new(0, 0, 0, 0),
@@ -6832,8 +6845,17 @@ impl TilingEngine {
     /// After load, callers should run `apply_all(backend)` to repaint the
     /// restored layout.
     pub fn apply_snapshot(&mut self, snap: &crate::layout::snapshot::Snapshot) {
-        let surviving: std::collections::HashSet<isize> =
-            self.tiled_windows.keys().map(|w| w.as_isize()).collect();
+        let surviving: HashSet<isize> = self
+            .tiled_windows
+            .keys()
+            .copied()
+            .filter(|w| {
+                !self.minimized.contains_key(w)
+                    && !self.held_sources.contains_key(w)
+                    && !self.floating_windows.contains(w)
+            })
+            .map(|w| w.as_isize())
+            .collect();
         for snap_mon in &snap.monitors {
             // Match by OutputId u64 — survives device-name → from_name re-hash.
             let mut found: Option<OutputId> = None;
@@ -6848,25 +6870,18 @@ impl TilingEngine {
             if let Some(monitor) = self.monitors.get_mut(&oid) {
                 monitor.workspaces = rebuilt;
                 monitor.active_workspace = snap_mon.active_workspace;
-                // Workspace 0 is guaranteed to exist by rebuild_workspaces.
-                // Reset focus to the first tile of the active workspace's
-                // first column when possible — the user's previous focus
-                // was a transient state we did not persist.
-                let new_focus: Option<(usize, WindowId)> = monitor
-                    .workspace()
-                    .and_then(|ws| ws.columns.first())
-                    .and_then(|col| col.tiles.first())
-                    .map(|tile| (0usize, tile.window_id));
-                match new_focus {
-                    Some((c, w)) => {
-                        monitor.focus_column = Some(c);
-                        monitor.focus_window = Some(w);
-                    }
-                    None => {
-                        monitor.focus_column = None;
-                        monitor.focus_window = None;
+                // Keep the saved tab visible when restoring the first column's focus.
+                let workspace = monitor.workspace();
+                let focus = workspace.and_then(|ws| ws.columns.first()?.active_window());
+                if let Some(ws) = workspace {
+                    for tile in ws.columns.iter().flat_map(|col| &col.tiles) {
+                        if let Some(state) = self.applied_state.get_mut(&tile.window_id) {
+                            state.check_native_visibility(tile.window_id);
+                        }
                     }
                 }
+                monitor.focus_column = focus.map(|_| 0);
+                monitor.focus_window = focus;
             }
         }
         self.sync_min_widths();
@@ -15245,6 +15260,42 @@ mod tests {
             !restored.contains(&101),
             "missing HWND 101 must NOT be restored"
         );
+    }
+
+    #[test]
+    fn loading_a_snapshot_keeps_the_selected_tab_when_an_earlier_tab_is_minimized() {
+        let mut engine = make_engine_fixed_1920();
+        let backend = BackendHandle::default_for_test();
+        let output = engine.focused_output().unwrap();
+        for hwnd in 100..=102 {
+            engine.add_window(make_window(hwnd, 0, 0), &backend);
+        }
+        let mut snap = engine.snapshot();
+        let workspace = &mut snap.monitors[0].workspaces[0];
+        let tiles = workspace
+            .columns
+            .drain(..)
+            .flat_map(|col| col.tiles)
+            .collect();
+        workspace
+            .columns
+            .push(crate::layout::snapshot::SnapshotColumn {
+                tiles,
+                width: None,
+                tabbed_active: Some(1),
+                maximized: false,
+            });
+        let first = WindowId::new(workspace.columns[0].tiles[0].hwnd);
+        let selected = WindowId::new(workspace.columns[0].tiles[1].hwnd);
+        engine.minimize_window(first, &backend);
+        engine.apply_snapshot(&snap);
+        engine.apply_all(&backend);
+        let monitor = engine.monitors().get(&output).unwrap();
+        let column = &monitor.workspace().unwrap().columns[0];
+        assert_eq!(monitor.focus_window, Some(selected));
+        assert_eq!(column.active_window(), Some(selected));
+        assert_eq!(column.index_of(first), None);
+        assert!(engine.minimized.contains_key(&first));
     }
 
     // -------------------------------------------------------------------------

@@ -18,6 +18,7 @@ $environment = @{
     NIRI_CONFIG = $null
     APPDATA = (New-Item -ItemType Directory "$root/roaming").FullName
     LOCALAPPDATA = (New-Item -ItemType Directory "$root/local").FullName
+    WIRI_SNAPSHOT_DIR = "$root/snapshots"
 }
 $session = [WiriNativeDesktop]::new($id, @($image, $fixture))
 $windows = @()
@@ -51,6 +52,11 @@ function Find-Tile($Witness) {
     (Request 'windows').windows | Where-Object { $_.id -eq $Witness.window.ToInt64() }
 }
 function Bounds($Witness) { $session.Edges($Witness.window) -join ',' }
+function Visible($Witness) { $session.FindWindow($Witness.process, 'WiriLifecycleWitness') -eq $Witness.window }
+function Hide-ForProbe($Witness) {
+    $session.HideWindow($Witness.window)
+    Wait-Until { !(Visible $Witness) } 'The owned HWND did not become hidden.'
+}
 function Slot($Tile) { "$($Tile.workspace_id)/" + ($Tile.layout.pos_in_scrolling_layout -join ',') }
 function Arrange([int]$Gap) {
     $before = Bounds $peer
@@ -112,6 +118,26 @@ try {
     $session.DetachWallpaper($source.window, $style)
     Wait-Until { (Find-Tile $source) -ne $null } 'The native wallpaper did not return to its tile.'
     $report.native_slot_after = Slot (Find-Tile $source)
+
+    # Keep the source parked while Windows hides the ordinary selected tile behind
+    # Wiri's cache. Both recovery paths must show the peer on this same workspace.
+    $null = Request 'focus_window' @{ window_hwnd = $peer.window.ToInt64() }
+    $null = Request 'save_snapshot' @{ name = 'active' }
+    $session.ParkSource($source.window)
+    Wait-Until { $null -eq (Find-Tile $source) } 'The source was not held.'
+    $activationCount = $session.Activations($source.window)
+    $parkedBounds = Bounds $source
+    Hide-ForProbe $peer
+    $null = Request 'load_snapshot' @{ name = 'active' }
+    Start-Sleep -Milliseconds 350
+    $report.snapshot_revealed_peer = Visible $peer
+    if ($report.snapshot_revealed_peer) { Hide-ForProbe $peer }
+    $null = Request 'focus_window' @{ window_hwnd = $peer.window.ToInt64() }
+    Start-Sleep -Milliseconds 350
+    $report.focus_revealed_peer = Visible $peer
+    $report.recovery_preserved_source = (Bounds $source) -eq $parkedBounds -and
+        ($session.Activations($source.window) -eq $activationCount) -and ($null -eq (Find-Tile $source)) -and
+        (Find-Tile $peer).layout.pos_in_scrolling_layout[0] -eq 1
 } finally {
     if ($daemon -and $daemon.Alive) {
         try { $null = Request 'quit'; $null = $daemon.Wait(4000) } catch { Write-Warning $_ }
@@ -129,6 +155,7 @@ if (!$report.new_bound_excluded -or !$report.park_held -or !$report.wallpaper_he
     $report.peer_slot_before -notmatch '/2,1$' -or $report.held_activations -ne 0 -or
     !$report.release_preserved_workspace -or
     $originalSlot -ne $report.slot_after -or $originalSlot -ne $report.native_slot_after -or
-    $report.peer_slot_before -ne $report.peer_slot_after -or $report.forced_cleanup.Count) {
+    $report.peer_slot_before -ne $report.peer_slot_after -or $report.forced_cleanup.Count -or
+    !$report.snapshot_revealed_peer -or !$report.focus_revealed_peer -or !$report.recovery_preserved_source) {
     throw 'Private wallpaper placement or slot restoration failed.'
 }
