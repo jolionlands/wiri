@@ -38,8 +38,6 @@ pub(crate) fn settings_foreground_changed() {
     }
 }
 
-// Do NOT use MOD_NOREPEAT (0x4000) — it causes RegisterHotKey to fail on
-// ARM64 Windows. Key repeat is debounced in software.
 const MOD_ALT: u32 = 0x0001;
 const MOD_CTRL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
@@ -516,10 +514,13 @@ fn register_hotkeys(
             );
             continue;
         }
-        if !keyboard::ENGINE.lock().fallback_allowed((*mods, *vk)) {
+        let Some(registration_mods) = keyboard::ENGINE
+            .lock()
+            .fallback_registration_modifiers((*mods, *vk))
+        else {
             continue;
-        }
-        let result = unsafe { RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(*mods), *vk) };
+        };
+        let result = unsafe { RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(registration_mods), *vk) };
         if result.is_ok() {
             registered_ids.push(id);
             info!(
@@ -944,7 +945,9 @@ impl MessageLoop {
                     if let Some((mods, vk, _)) = current_hotkeys.get(index) {
                         let action = keyboard::ENGINE.lock().fallback_for_surface(
                             (*mods, *vk),
-                            crate::input::last_press_was_repeat(*vk),
+                            // Windows already filters typematic notifications for
+                            // repeat=false, even when the low-level hook is absent.
+                            false,
                             std::time::Instant::now(),
                             crate::window::foreground_is_settings(),
                         );
