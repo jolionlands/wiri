@@ -448,16 +448,76 @@ unsafe extern "system" fn keyboard_hook_callback(
         return CallNextHookEx(None, n_code, w_param, l_param);
     }
     let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
-    if kb.dwExtraInfo == MENU_MASK_TAG || kb.dwExtraInfo == crate::backend::ACTIVATION_INPUT_TAG {
-        return CallNextHookEx(None, n_code, w_param, l_param);
+    let event = KeyEvent {
+        vk: kb.vkCode,
+        msg: w_param.0 as u32,
+        injected: kb.flags.0 & LLKHF_INJECTED.0 != 0,
+        time: kb.time,
+        extra: kb.dwExtraInfo,
+    };
+    handle_key_event(event, || CallNextHookEx(None, n_code, w_param, l_param))
+}
+
+/// One low-level key event as the keyboard hook received it.
+#[derive(Debug, Clone, Copy)]
+struct KeyEvent {
+    vk: u32,
+    /// `WM_KEYDOWN`, `WM_SYSKEYDOWN`, `WM_KEYUP` or `WM_SYSKEYUP`; anything else passes on.
+    msg: u32,
+    injected: bool,
+    /// `KBDLLHOOKSTRUCT::time`.
+    time: u32,
+    /// `KBDLLHOOKSTRUCT::dwExtraInfo`: wiri tags its own synthetic input.
+    extra: usize,
+}
+
+/// What the keyboard hook does with one key event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyVerdict {
+    /// Swallow the key (`LRESULT(1)`).
+    Consume,
+    /// Hand the key on to the next hook (`CallNextHookEx`).
+    Pass,
+}
+
+impl KeyVerdict {
+    fn consume_if(consume: bool) -> Self {
+        if consume {
+            Self::Consume
+        } else {
+            Self::Pass
+        }
     }
-    let msg = w_param.0 as u32;
-    let pressed = match msg {
+}
+
+/// Route one key event; `pass_on` hands it to the next hook (`CallNextHookEx`).
+///
+/// `pass_on` runs only after [`decide_key_event`] has returned, so no lock is held while the
+/// rest of the hook chain runs.  While this thread waits in `CallNextHookEx` for a slow hook
+/// of another program, Windows can call this hook again, on this same thread, with the next
+/// key; that nested call takes the same locks.  On 2026-12-06 the recent-windows branch
+/// still held the `keyboard::ENGINE` guard across `CallNextHookEx`, the nested call waited
+/// for it forever, and the UI thread (every hotkey, the tray, the overlays) hung.
+fn handle_key_event(event: KeyEvent, pass_on: impl FnOnce() -> LRESULT) -> LRESULT {
+    match decide_key_event(event) {
+        KeyVerdict::Consume => LRESULT(1),
+        KeyVerdict::Pass => pass_on(),
+    }
+}
+
+/// Decide what to do with a key.  Every guard taken here is dropped by the time it returns:
+/// keep it that way, and never call `CallNextHookEx` (or anything else that waits on another
+/// thread) from inside it.
+fn decide_key_event(event: KeyEvent) -> KeyVerdict {
+    if event.extra == MENU_MASK_TAG || event.extra == crate::backend::ACTIVATION_INPUT_TAG {
+        return KeyVerdict::Pass;
+    }
+    let pressed = match event.msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => true,
         WM_KEYUP | WM_SYSKEYUP => false,
-        _ => return CallNextHookEx(None, n_code, w_param, l_param),
+        _ => return KeyVerdict::Pass,
     };
-    let vk = kb.vkCode;
+    let vk = event.vk;
     {
         use std::sync::atomic::Ordering;
         let slot = (vk & 255) as usize;
@@ -468,28 +528,21 @@ unsafe extern "system" fn keyboard_hook_callback(
         }
     }
     cancel_move_on_key(vk, pressed);
-    if crate::ipc::pick::keyboard_event(vk, pressed, kb.flags.0 & LLKHF_INJECTED.0 != 0) {
-        return LRESULT(1);
+    if crate::ipc::pick::keyboard_event(vk, pressed, event.injected) {
+        return KeyVerdict::Consume;
     }
     let now = Instant::now();
     let modal_modifiers = crate::input::keyboard::ENGINE.lock().modifiers();
-    if let Some(consumed) = crate::overlay::screenshot_ui::key_event(
-        vk,
-        pressed,
-        kb.flags.0 & LLKHF_INJECTED.0 != 0,
-        modal_modifiers,
-    ) {
+    if let Some(consumed) =
+        crate::overlay::screenshot_ui::key_event(vk, pressed, event.injected, modal_modifiers)
+    {
         crate::input::recent::consumed_key_event(vk, pressed, !pressed);
         let mut keyboard = crate::input::keyboard::ENGINE.lock();
         let captured = keyboard.modal_event(vk, pressed);
         DOUBLE_ALT
             .lock()
             .event(vk, pressed, keyboard.modifiers(), now, false);
-        return if consumed || captured {
-            LRESULT(1)
-        } else {
-            CallNextHookEx(None, n_code, w_param, l_param)
-        };
+        return KeyVerdict::consume_if(consumed || captured);
     }
     if crate::overlay::bindings_cheatsheet::dismiss_on_key(vk, pressed) {
         crate::input::recent::consumed_key_event(vk, pressed, !pressed);
@@ -498,19 +551,16 @@ unsafe extern "system" fn keyboard_hook_callback(
         DOUBLE_ALT
             .lock()
             .event(vk, pressed, keyboard.modifiers(), now, false);
-        return LRESULT(1);
+        return KeyVerdict::Consume;
     }
     let settings = crate::window::foreground_is_settings();
     let recent_was_active = crate::input::recent::is_active();
     let recent_consumed = if settings && !recent_was_active {
         crate::input::recent::consumed_key_event(vk, pressed, !pressed)
     } else {
-        crate::input::recent::key_event(
-            vk,
-            pressed,
-            !pressed,
-            windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize,
-        )
+        // SAFETY: GetForegroundWindow only reads the current foreground handle.
+        let foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        crate::input::recent::key_event(vk, pressed, !pressed, foreground.0 as isize)
     };
     if recent_was_active || crate::input::recent::is_active() || recent_consumed {
         let mut keyboard = crate::input::keyboard::ENGINE.lock();
@@ -518,15 +568,11 @@ unsafe extern "system" fn keyboard_hook_callback(
         DOUBLE_ALT
             .lock()
             .event(vk, pressed, keyboard.modifiers(), now, false);
-        return if recent_consumed || captured {
-            LRESULT(1)
-        } else {
-            CallNextHookEx(None, n_code, w_param, l_param)
-        };
+        return KeyVerdict::consume_if(recent_consumed || captured);
     }
     let mut decision = crate::input::keyboard::ENGINE
         .lock()
-        .event_for_surface(vk, pressed, now, kb.time, settings);
+        .event_for_surface(vk, pressed, now, event.time, settings);
     let mods = crate::input::keyboard::ENGINE.lock().modifiers();
     let double_alt =
         DOUBLE_ALT
@@ -549,11 +595,7 @@ unsafe extern "system" fn keyboard_hook_callback(
     if !settings && pressed && vk == VK_ESCAPE && !decision.consume {
         crate::input::dispatch::send(crate::input::Action::OverviewExit);
     }
-    if decision.consume {
-        LRESULT(1)
-    } else {
-        CallNextHookEx(None, n_code, w_param, l_param)
-    }
+    KeyVerdict::consume_if(decision.consume)
 }
 
 /// Start a move grab (called when Mod+LButton is pressed on a tiled or floating window).
@@ -1541,5 +1583,46 @@ mod motion_tests {
         assert_eq!(grab_message(&resize, WM_LBUTTONUP), None);
         assert_eq!(grab_message(&reorder, WM_LBUTTONUP), Some(true));
         assert_eq!(grab_message(&GrabState::None, WM_LBUTTONUP), None);
+    }
+
+    /// 2026-12-06: wiri's UI thread (hotkeys, tray, overlays) hung for good while the
+    /// recent-windows switcher was open.  The outer hook call was in `CallNextHookEx`,
+    /// waiting for a slower hook further down the chain, when Windows called this hook again
+    /// on the same thread with the next key; the nested call waited for the
+    /// `keyboard::ENGINE` guard the outer call still held.
+    #[test]
+    fn a_key_that_arrives_while_the_last_one_is_passed_on_does_not_deadlock() {
+        const VK_F24: u32 = 0x87;
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::input::recent::force_active_for_test(true);
+            let down = KeyEvent {
+                vk: VK_F24,
+                msg: WM_KEYDOWN,
+                injected: false,
+                time: 0,
+                extra: 0,
+            };
+            let up = KeyEvent {
+                msg: WM_KEYUP,
+                ..down
+            };
+            let mut nested = None;
+            let outer = handle_key_event(down, || {
+                nested = Some(handle_key_event(up, || LRESULT(0)));
+                LRESULT(0)
+            });
+            crate::input::recent::force_active_for_test(false);
+            let _ = done.send((outer, nested));
+        });
+        let (outer, nested) = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the nested key event deadlocked on a lock its outer call held");
+        assert_eq!(
+            outer,
+            LRESULT(0),
+            "the open switcher passes an unbound key on"
+        );
+        assert_eq!(nested, Some(LRESULT(0)), "the nested key ran to completion");
     }
 }
