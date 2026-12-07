@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-07
+
 ### Shortcuts keep working (2026-12-06)
 
 - **Shortcuts no longer stop for good while the recent-windows switcher is open.** Wiri's
@@ -25,6 +27,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   key press checks whether Wiri still responds. If it does not respond within 5 seconds, a fresh
   Wiri starts and replaces the stuck one. An open menu or dialog still responds, so it never
   triggers this.
+
+### Placement and recovery fixes (2026-12-02)
+
+- **Windows another app places stay where it put them.** While another program holds a window's
+  placement (a per-window binding property, or a wallpaper child of the desktop shell), Wiri
+  takes it out of the strip, keeps its workspace and slot, and puts it back there when the
+  program lets go, without switching your workspace.
+- **Hidden tiles come back.** Loading a saved layout or focusing a window by name rechecks whether
+  each window is really visible, so a tile is no longer left hidden or replaced by an empty
+  column.
+- **An empty workspace is retired when its last parked window closes.**
+- **Shortcuts set not to repeat no longer repeat when held,** also when Windows' own hotkeys
+  stand in for Wiri's keyboard hook.
 
 ### Leaving fullscreen (2026-12-01)
 
@@ -1402,7 +1417,9 @@ Initial public release. See `docs/PROGRESS.md` for the full feature matrix.
 - A handful of anti-cheat shims dislike `WH_MOUSE_LL` — disable the mouse
   hook in those games
 
-[Unreleased]: https://github.com/jolionlands/wiri/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/jolionlands/wiri/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jolionlands/wiri/releases/tag/v0.3.0
+[0.2.0]: https://github.com/jolionlands/wiri/releases/tag/v0.2.0
 [0.1.2]: https://github.com/jolionlands/wiri/releases/tag/v0.1.2
 [0.1.1]: https://github.com/jolionlands/wiri/releases/tag/v0.1.1
 [0.1.0]: https://github.com/jolionlands/wiri/releases/tag/v0.1.0
