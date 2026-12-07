@@ -932,6 +932,9 @@ impl BackendHandle {
         rect: Rect,
         flags: SET_WINDOW_POS_FLAGS,
     ) -> Result<()> {
+        if crate::window::source_placement_bound(hwnd) {
+            anyhow::bail!("source window owns its placement");
+        }
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
 
         // Mark the move as wiri's own before making it: the location-change echo can arrive
@@ -973,6 +976,9 @@ impl BackendHandle {
             return Ok(());
         }
         // Fallback 1: MoveWindow (works on some stubborn windows)
+        if crate::window::source_placement_bound(hwnd) {
+            anyhow::bail!("source window owns its placement");
+        }
         let move_result = unsafe {
             MoveWindow(
                 hwnd_win,
@@ -992,6 +998,9 @@ impl BackendHandle {
             return Ok(());
         }
         // Fallback 2: Try without SWP_ASYNCWINDOWPOS
+        if crate::window::source_placement_bound(hwnd) {
+            anyhow::bail!("source window owns its placement");
+        }
         let sync_result = unsafe {
             SetWindowPos(
                 hwnd_win,
@@ -1088,6 +1097,9 @@ impl BackendHandle {
     /// the window in the taskbar and in Alt+Tab (see `cloak`); a window that cannot be
     /// cloaked is hidden the plain way.  Showing undoes whichever was done.
     pub fn show_window(&self, hwnd: isize, show: bool) -> Result<()> {
+        if crate::window::source_placement_bound(hwnd) {
+            return Ok(());
+        }
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
         let composited = crate::overlay::compositor::preserve_cloak(hwnd, show);
         if show {
@@ -1187,6 +1199,9 @@ impl BackendHandle {
     }
 
     fn activate_window_native(&self, hwnd: isize) -> Result<()> {
+        if crate::window::source_placement_bound(hwnd) {
+            anyhow::bail!("source window owns its activation");
+        }
         #[cfg(test)]
         if let Some(accepted) = activation_attempt_test_support::native_activation(hwnd) {
             return if accepted {
@@ -1396,6 +1411,9 @@ impl BackendHandle {
     /// the plain `GetWindowRect` rectangle recorded at that time, so unlike
     /// [`Self::set_window_position`] no shadow-margin compensation is applied.
     pub fn restore_window_rect(&self, hwnd: isize, rect: Rect) -> Result<()> {
+        if crate::window::source_placement_bound(hwnd) {
+            return Ok(());
+        }
         let hwnd_win = HWND(hwnd as *mut std::ffi::c_void);
         unsafe {
             SetWindowPos(
@@ -1708,6 +1726,57 @@ impl LayoutRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_position_prepared_before_the_source_claim_cannot_move_the_bound_hwnd() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HANDLE, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetWindowRect, RemovePropW, SetPropW, SWP_NOACTIVATE,
+            SWP_NOZORDER, WINDOW_EX_STYLE, WS_POPUP,
+        };
+        let backend = BackendHandle::default_for_test();
+        unsafe {
+            // Hidden, owned and never activated. Prepare the placement before
+            // another component takes the HWND; deliver it afterwards.
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                24,
+                32,
+                240,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let request = (
+                window.0 as isize,
+                Rect::new(301, 207, 380, 190),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let mut initial = RECT::default();
+            GetWindowRect(window, &mut initial).unwrap();
+            let name = w!("DesktopIslands.SourceWindow.Binding.v1");
+            SetPropW(window, name, HANDLE(17_usize as *mut _)).unwrap();
+            let held = backend.set_window_position_exact(request.0, request.1, request.2);
+            let mut parked = RECT::default();
+            GetWindowRect(window, &mut parked).unwrap();
+            RemovePropW(window, name).unwrap();
+            let released = backend.set_window_position_exact(request.0, request.1, request.2);
+            let mut resumed = RECT::default();
+            GetWindowRect(window, &mut resumed).unwrap();
+            DestroyWindow(window).unwrap();
+            assert!(held.is_err());
+            assert_eq!(initial, parked);
+            assert!(released.is_ok());
+            assert_eq!((resumed.left, resumed.top), (301, 207));
+        }
+    }
 
     /// Verify that `BackendHandle` can be used as `&dyn BackendApi` and that
     /// the delegating methods don't panic on an empty (test) handle.

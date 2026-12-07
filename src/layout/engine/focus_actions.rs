@@ -258,6 +258,9 @@ impl TilingEngine {
         window: WindowId,
         backend: &BackendHandle,
     ) -> bool {
+        if self.source_is_held(window) {
+            return false;
+        }
         if self.floating_windows.contains(&window) {
             if self.float_location(window).is_some() {
                 // Explicit selection supersedes the opening-only focus guard.
@@ -285,6 +288,9 @@ impl TilingEngine {
             monitor.focus_ring.push(window);
         }
         self.remember_action_focus(window);
+        if let Some(state) = self.applied_state.get_mut(&window) {
+            state.check_native_visibility(window);
+        }
         self.scroll_to_focused_column(output, backend);
         true
     }

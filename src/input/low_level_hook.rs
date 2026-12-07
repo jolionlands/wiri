@@ -42,9 +42,8 @@ const WM_SYSKEYUP: u32 = 0x0105;
 
 const VK_ESCAPE: u32 = 0x1B;
 
-// Key auto-repeat tracking for binds with `repeat=false`.  The keyboard hook sees every key
-// down and up before the system turns a registered chord into WM_HOTKEY, so by the time
-// the hotkey arrives these say whether this press was the key repeating.
+// Physical key transitions observed by the hook. Native hotkey notifications
+// have their own per-registration repeat policy.
 const KEY_FLAG_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static KEY_IS_DOWN: [std::sync::atomic::AtomicBool; 256] = [KEY_FLAG_OFF; 256];
 static KEY_PRESS_WAS_REPEAT: [std::sync::atomic::AtomicBool; 256] = [KEY_FLAG_OFF; 256];

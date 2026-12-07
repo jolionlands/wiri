@@ -843,7 +843,7 @@ Runs a dedicated Windows message loop thread. Responsibilities:
 - **Message pump**: `GetMessageW` → `TranslateMessage` → `DispatchMessageW`
 - **Hotkey dispatch**: Receives `WM_HOTKEY` messages, converts to `Action` enum, calls engine methods
 - **Hotkey registration**: Uses `RegisterHotKey` / `UnregisterHotKey`
-- **Software key-repeat debounce**: 125ms interval (8 actions/sec) — avoids `MOD_NOREPEAT` which fails on ARM64
+- A `repeat=false` binding fires once per press. The keyboard hook tracks the key through release and the Windows fallback registers the binding with `MOD_NOREPEAT`.
 - **Live reload**: Custom `WM_RELOAD_HOTKEYS` message triggers re-read of config binds
 - **22 default bindings**: Implemented as `(modifiers, vk_code, Action)` tuples
 
@@ -1536,8 +1536,7 @@ cargo build --no-default-features  # without tray support
 
 ### ARM64 Compatibility Notes
 
-- Do NOT use `MOD_NOREPEAT` (0x4000) — it causes `RegisterHotKey` to fail on ARM64 Windows
-- Use software key-repeat debouncing instead (125ms interval in message_loop.rs)
+- ARM64 Windows accepts `MOD_NOREPEAT` for per-binding suppression in `RegisterHotKey`.
 - All Win32 API usage is through the `windows` crate, which handles ARM64 translation
 
 ### Code Style

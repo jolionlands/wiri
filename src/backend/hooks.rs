@@ -335,6 +335,12 @@ unsafe extern "system" fn winevent_proc(
         0x800B => {
             // EVENT_OBJECT_LOCATIONCHANGE
             let hwnd_isize = hwnd.0 as isize;
+            if crate::window::source_placement_bound(hwnd_isize) {
+                // The first park can arrive inside the echo period of our last
+                // tile move. Recheck admission/ownership before that guard.
+                backend.send_event(BackendEvent::WindowSizeReady { hwnd: hwnd_isize });
+                return;
+            }
 
             // Decorations also follow our own moves (interactive grabs and animation frames),
             // before the layout feedback guard. The layer never requests a layout itself.

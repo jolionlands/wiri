@@ -272,9 +272,21 @@ impl KeyboardEngine {
         })
     }
     pub fn fallback_allowed(&self, key: (u32, u32)) -> bool {
-        super::keynames::register_hotkey_modifiers(key.0).is_some()
-            && self.active(key)
-            && self.bindings.get(&key).is_some_and(|b| !b.options.release)
+        self.fallback_registration_modifiers(key).is_some()
+    }
+    pub(crate) fn fallback_registration_modifiers(&self, key: (u32, u32)) -> Option<u32> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT;
+
+        let mods = super::keynames::register_hotkey_modifiers(key.0)?;
+        let binding = self.bindings.get(&key)?;
+        if binding.options.release || !self.active(key) {
+            return None;
+        }
+        Some(if binding.options.no_repeat {
+            mods | MOD_NOREPEAT.0
+        } else {
+            mods
+        })
     }
     /// A higher-priority modal surface owns dispatch, but physical state must
     /// still advance. Retire captured releases without firing release binds.
@@ -475,6 +487,33 @@ mod tests {
             &HashMap::from([((8, 0x54), options)]),
         );
         e
+    }
+    #[test]
+    fn fallback_registration_preserves_repeat_false_without_keyboard_hook_samples() {
+        use super::super::{MOD_ALT, MOD_SHIFT};
+        use windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT;
+        let base = MOD_CTRL | MOD_ALT;
+        let chord = (base | MOD_SHIFT, 0x57);
+        let mut keys = KeyboardEngine::default();
+        let rows = [
+            (chord.0, chord.1, Action::Spawn(vec!["toggle.exe".into()])),
+            (base, 0x57, Action::ColumnWidthPresetCycle),
+        ];
+        let options = BindOptions {
+            no_repeat: true,
+            ..Default::default()
+        };
+        keys.configure(&rows, &HashMap::from([(chord, options)]));
+        assert_eq!(
+            keys.fallback_registration_modifiers(chord),
+            Some(chord.0 | MOD_NOREPEAT.0)
+        );
+        assert_eq!(
+            keys.fallback_registration_modifiers((base, 0x57)),
+            Some(base)
+        );
+        keys.configure(&rows, &HashMap::new());
+        assert_eq!(keys.fallback_registration_modifiers(chord), Some(chord.0));
     }
     #[test]
     fn altgr_matches_ctrl_right_alt_but_not_ctrl_left_alt_or_right_alt_alone() {

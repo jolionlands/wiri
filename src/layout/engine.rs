@@ -75,6 +75,7 @@ mod recent;
 mod rule_effects;
 mod rule_policy;
 mod self_resize;
+mod source_placement;
 mod strip_model;
 mod tabs;
 mod transitions;
@@ -112,6 +113,19 @@ const CORNER_UNSET: u32 = 0xFFFF_FFFF;
 const CORNER_NOT_ASKED: u32 = 0xFFFF_FFFE;
 
 impl AppliedState {
+    /// An application can hide its window after our last show. Keep pending hides
+    /// intact so the next layout can still post the matching show in order.
+    fn check_native_visibility(&mut self, window: WindowId) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        if self.visible {
+            let hwnd = HWND(window.as_isize() as *mut _);
+            self.visible = unsafe { IsWindowVisible(hwnd).as_bool() }
+                && !crate::backend::cloak::is_cloaked(window.as_isize());
+        }
+    }
+
     fn unset() -> Self {
         Self {
             rect: Rect::new(0, 0, 0, 0),
@@ -733,6 +747,7 @@ pub struct TilingEngine {
     /// Windows the user minimized, with the place they come back to.  They stay in
     /// `tiled_windows` (wiri still knows them) but are in no column.
     minimized: HashMap<WindowId, MinimizedWindow>,
+    held_sources: HashMap<WindowId, source_placement::HeldSource>,
     /// The monitors that were unplugged, until they come back (or for good: the windows
     /// they held are on another monitor meanwhile).
     unplugged: HashMap<OutputId, UnpluggedMonitor>,
@@ -961,6 +976,7 @@ impl TilingEngine {
             float_memory: HashMap::new(),
             float_seq: 0,
             minimized: HashMap::new(),
+            held_sources: HashMap::new(),
             window_sizing: HashMap::new(),
             saved_styles: HashMap::new(),
             saved_ex_styles: HashMap::new(),
@@ -2090,6 +2106,7 @@ impl TilingEngine {
     }
 
     pub fn remove_window(&mut self, window_id: WindowId, backend: &BackendHandle) {
+        self.held_sources.remove(&window_id);
         crate::input::low_level_hook::cancel_window_grab(window_id);
         self.native_clips.remove(window_id);
         // Preserve a tabbed column's sizing before deleting its former owner.
@@ -2103,7 +2120,7 @@ impl TilingEngine {
         self.focus_timestamps.remove(&window_id);
         self.forget_sizing(window_id);
         self.fullscreen_windows.remove(&window_id);
-        self.minimized.remove(&window_id);
+        let minimized = self.minimized.remove(&window_id);
         self.floating_windows.remove(&window_id);
         self.float_homes.remove(&window_id);
         self.float_memory.remove(&window_id);
@@ -2159,6 +2176,10 @@ impl TilingEngine {
                 // scrolled off to the left.
                 self.reveal_focused_column(output_id);
                 self.apply_layout_for_monitor(output_id, backend);
+            } else if let Some(home) = minimized {
+                // A minimized or wallpaper-bound tile is already out of the strip,
+                // but its saved slot counted as an occupant until this close.
+                self.maintain_empty_workspace(home.output);
             }
         }
         self.recent_window_removed(window_id, backend);
@@ -2918,6 +2939,7 @@ impl TilingEngine {
         backend: &BackendHandle,
         activate_focus: bool,
     ) {
+        self.refresh_source_placements(backend);
         self.note_focused_workspace();
         self.refresh_strip_widths(output_id);
         // After `restore_all` nothing is laid out any more (see `shut_down`).
@@ -3208,7 +3230,9 @@ impl TilingEngine {
         let mut requested_tile_widths: HashMap<WindowId, i32> = HashMap::new();
 
         for (window_id, rect) in positions {
-            if self.native_move_resize_active(window_id) {
+            if self.native_move_resize_active(window_id)
+                || crate::window::source_placement_bound(window_id.as_isize())
+            {
                 continue;
             }
             // niri-parity thumbnail overview: route every tile's rect
@@ -3548,6 +3572,9 @@ impl TilingEngine {
             // falls back to one-by-one inside set_window_positions_batched.
             for (hwnd, inset_rect, _, window_id) in &batch_positions {
                 if !positioned.contains(hwnd) {
+                    if crate::window::source_placement_bound(*hwnd) {
+                        continue;
+                    }
                     let failures = self.failed_position.entry(*window_id).or_insert(0);
                     *failures = failures.saturating_add(1);
                     if *failures >= MAX_POSITION_FAILURES {
@@ -3708,7 +3735,7 @@ impl TilingEngine {
     /// focus target, from the layout pass.  A refusal (foreground lock) is
     /// logged once here and never retried until the focus target changes again.
     fn activate_now(&mut self, wid: WindowId, backend: &BackendHandle) {
-        if self.activation_suppressed {
+        if self.activation_suppressed || self.source_is_held(wid) {
             return;
         }
         self.remember_action_focus(wid);
@@ -4804,7 +4831,7 @@ impl TilingEngine {
         [foreground, root_owner]
             .into_iter()
             .map(WindowId::new)
-            .find(|wid| self.tiled_windows.contains_key(wid))
+            .find(|wid| self.tiled_windows.contains_key(wid) && !self.source_is_held(*wid))
     }
 
     /// Resolve a managed foreground window (including its owned dialogs), with
@@ -6822,8 +6849,17 @@ impl TilingEngine {
     /// After load, callers should run `apply_all(backend)` to repaint the
     /// restored layout.
     pub fn apply_snapshot(&mut self, snap: &crate::layout::snapshot::Snapshot) {
-        let surviving: std::collections::HashSet<isize> =
-            self.tiled_windows.keys().map(|w| w.as_isize()).collect();
+        let surviving: HashSet<isize> = self
+            .tiled_windows
+            .keys()
+            .copied()
+            .filter(|w| {
+                !self.minimized.contains_key(w)
+                    && !self.held_sources.contains_key(w)
+                    && !self.floating_windows.contains(w)
+            })
+            .map(|w| w.as_isize())
+            .collect();
         for snap_mon in &snap.monitors {
             // Match by OutputId u64 — survives device-name → from_name re-hash.
             let mut found: Option<OutputId> = None;
@@ -6838,25 +6874,18 @@ impl TilingEngine {
             if let Some(monitor) = self.monitors.get_mut(&oid) {
                 monitor.workspaces = rebuilt;
                 monitor.active_workspace = snap_mon.active_workspace;
-                // Workspace 0 is guaranteed to exist by rebuild_workspaces.
-                // Reset focus to the first tile of the active workspace's
-                // first column when possible — the user's previous focus
-                // was a transient state we did not persist.
-                let new_focus: Option<(usize, WindowId)> = monitor
-                    .workspace()
-                    .and_then(|ws| ws.columns.first())
-                    .and_then(|col| col.tiles.first())
-                    .map(|tile| (0usize, tile.window_id));
-                match new_focus {
-                    Some((c, w)) => {
-                        monitor.focus_column = Some(c);
-                        monitor.focus_window = Some(w);
-                    }
-                    None => {
-                        monitor.focus_column = None;
-                        monitor.focus_window = None;
+                // Keep the saved tab visible when restoring the first column's focus.
+                let workspace = monitor.workspace();
+                let focus = workspace.and_then(|ws| ws.columns.first()?.active_window());
+                if let Some(ws) = workspace {
+                    for tile in ws.columns.iter().flat_map(|col| &col.tiles) {
+                        if let Some(state) = self.applied_state.get_mut(&tile.window_id) {
+                            state.check_native_visibility(tile.window_id);
+                        }
                     }
                 }
+                monitor.focus_column = focus.map(|_| 0);
+                monitor.focus_window = focus;
             }
         }
         self.sync_min_widths();
@@ -8633,6 +8662,9 @@ impl TilingEngine {
 
         // Restore styles first (un-strips frames if strip_frame was enabled)
         for (window_id, &orig_style) in &self.saved_styles {
+            if crate::window::source_placement_bound(window_id.as_isize()) {
+                continue;
+            }
             let hwnd = HWND(window_id.as_isize() as *mut std::ffi::c_void);
             unsafe {
                 SetWindowLongW(hwnd, GWL_STYLE, orig_style as i32);
@@ -15232,6 +15264,42 @@ mod tests {
             !restored.contains(&101),
             "missing HWND 101 must NOT be restored"
         );
+    }
+
+    #[test]
+    fn loading_a_snapshot_keeps_the_selected_tab_when_an_earlier_tab_is_minimized() {
+        let mut engine = make_engine_fixed_1920();
+        let backend = BackendHandle::default_for_test();
+        let output = engine.focused_output().unwrap();
+        for hwnd in 100..=102 {
+            engine.add_window(make_window(hwnd, 0, 0), &backend);
+        }
+        let mut snap = engine.snapshot();
+        let workspace = &mut snap.monitors[0].workspaces[0];
+        let tiles = workspace
+            .columns
+            .drain(..)
+            .flat_map(|col| col.tiles)
+            .collect();
+        workspace
+            .columns
+            .push(crate::layout::snapshot::SnapshotColumn {
+                tiles,
+                width: None,
+                tabbed_active: Some(1),
+                maximized: false,
+            });
+        let first = WindowId::new(workspace.columns[0].tiles[0].hwnd);
+        let selected = WindowId::new(workspace.columns[0].tiles[1].hwnd);
+        engine.minimize_window(first, &backend);
+        engine.apply_snapshot(&snap);
+        engine.apply_all(&backend);
+        let monitor = engine.monitors().get(&output).unwrap();
+        let column = &monitor.workspace().unwrap().columns[0];
+        assert_eq!(monitor.focus_window, Some(selected));
+        assert_eq!(column.active_window(), Some(selected));
+        assert_eq!(column.index_of(first), None);
+        assert!(engine.minimized.contains_key(&first));
     }
 
     // -------------------------------------------------------------------------
