@@ -895,7 +895,7 @@ async fn run() -> Result<()> {
         // The compare is cheap — active_workspace is a plain i32 field; no Win32 calls — and
         // runs when `workspace_watch` fires, not on a timer.
         {
-            static LAST_WS: parking_lot::Mutex<Option<i32>> = parking_lot::const_mutex(None);
+            static LAST_WS: parking_lot::Mutex<Option<i32>> = parking_lot::Mutex::new(None);
             let current: Option<i32> = engine
                 .read()
                 .monitors()
@@ -1069,7 +1069,7 @@ async fn run() -> Result<()> {
                     // Toggle visibility of all tiled windows. We track the
                     // toggle state across iterations of the main loop so the
                     // user can repeatedly click Show/Hide.
-                    static TILED_HIDDEN: parking_lot::Mutex<bool> = parking_lot::const_mutex(false);
+                    static TILED_HIDDEN: parking_lot::Mutex<bool> = parking_lot::Mutex::new(false);
                     let mut hidden = TILED_HIDDEN.lock();
                     *hidden = !*hidden;
                     let show = !*hidden;
