@@ -96,7 +96,7 @@ jobs:
       RELEASE_TAG_SHA: ${{ needs.resolve.outputs.tag_sha }}
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ needs.resolve.outputs.tag }}
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
           ./scripts/ci/package-release.ps1 -Bin target/release -Out .scratch/release -Tag $env:RELEASE_TAG -Target $env:RELEASE_TARGET
 
       - name: Upload release package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: |
@@ -180,7 +180,7 @@ jobs:
       RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
       RELEASE_TAG_SHA: ${{ needs.resolve.outputs.tag_sha }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
