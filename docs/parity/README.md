@@ -62,7 +62,7 @@ Blanket "live pending" labels from earlier lane reports are historical: the
 integrated cycles above and the focused run below provide named live evidence.
 Remaining partial rows retain their specific semantic or hardware limits.
 
-**2026-10-28 PR #2 verification (`f217e15`).** test-laptop passed 1,800 native tests
+**2026-10-28 PR #2 verification (`f217e15`).** Test-laptop passed 1,800 native tests
 and all 62 checks in the affected recent-window, config, layout and overlay
 phases. Four layout rows now cite that evidence: height modes, recent-window
 fade, recent-windows off/timestamps and the repeated fade-kind row. Current

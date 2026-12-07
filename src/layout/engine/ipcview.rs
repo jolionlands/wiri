@@ -269,6 +269,9 @@ impl TilingEngine {
         // ---- windows ----
         let mut windows: Vec<WindowIpc> = Vec::with_capacity(self.tiled_windows.len());
         for (window, info) in &self.tiled_windows {
+            if self.held_sources.contains_key(window) {
+                continue;
+            }
             let place = places.get(window);
             let mut layout = layouts.get(window).cloned().unwrap_or_else(|| {
                 let rect = self

@@ -27,8 +27,8 @@
 - ✅ **Config→Layout bridge** — `LayoutConfig::from_config()`, live reload
 
 ### Input System
-- ✅ **Hotkey registration** — `RegisterHotKey` without MOD_NOREPEAT (ARM64-safe)
-- ✅ **Software key-repeat debounce** — 125ms (8 actions/sec)
+- ✅ **Hotkey registration** — `RegisterHotKey` preserves each binding's repeat setting on ARM64.
+- ✅ **Low-level keyboard hook** — `repeat=false` consumes a held key's repeat messages and rearms when the key is released.
 - ✅ **Default hotkeys** — 22 bindings (Ctrl+Alt prefix), configurable via KDL
 - ✅ **Hot-reloading keybindings** — `WM_RELOAD_HOTKEYS` message to hotkey thread
 - ✅ **Low-level mouse hook** — `WH_MOUSE_LL` for interactive move/resize
