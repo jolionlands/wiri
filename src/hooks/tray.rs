@@ -499,6 +499,9 @@ impl TrayIcon {
             )
             .ok();
             DestroyMenu(hmenu).ok();
+            // The menu's modal loop eats thread messages: run what was queued while it was
+            // open (a shortcut pressed with the menu up) now instead of at the next key.
+            crate::input::dispatch::rewake();
         }
     }
 

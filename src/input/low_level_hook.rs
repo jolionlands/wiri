@@ -381,27 +381,67 @@ pub fn stop_mouse_hook() {
 // Keyboard hook — double-Alt detection
 // ---------------------------------------------------------------------------
 
-/// Install WH_KEYBOARD_LL on the existing hotkey message thread. The callback only
-/// evaluates a small state machine and posts actions; no new input thread is created.
+/// Install WH_KEYBOARD_LL on a thread of its own ("wiri-keys") that does nothing but pump
+/// messages for it.  Windows calls a low-level hook only while the thread that installed it
+/// pumps, holds every key typed anywhere until the hook answers, and passes the key on (or
+/// removes the hook for good) when that takes too long.  On the UI thread, every action,
+/// animation frame and tray menu held up the keyboard; here the callback only decides and
+/// posts work to the UI thread (see `crate::input::dispatch`).
 pub fn start_keyboard_hook() -> Result<(), String> {
     if KB_HOOK_HANDLE.lock().is_some() {
         return Ok(());
     }
-    let hook = unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(keyboard_hook_callback),
-            windows::Win32::Foundation::HMODULE::default(),
-            0,
-        )
-    }
-    .map_err(|e| format!("SetWindowsHookExW(WH_KEYBOARD_LL) failed: {e}"))?;
-    *KB_HOOK_HANDLE.lock() = Some(HookThread {
-        hook: SendHook(hook),
-        thread_id: unsafe { GetCurrentThreadId() },
-    });
-    info!("Low-level keyboard bind hook installed on hotkey thread");
-    Ok(())
+    super::ui_watchdog::started();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("wiri-keys".to_string())
+        .spawn(move || {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+            };
+            let thread_id = unsafe { GetCurrentThreadId() };
+            // It sleeps between keys; when a key comes it must answer before anything else.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+            let hook = unsafe {
+                SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(keyboard_hook_callback),
+                    windows::Win32::Foundation::HMODULE::default(),
+                    0,
+                )
+            };
+            match hook {
+                Ok(h) => {
+                    *KB_HOOK_HANDLE.lock() = Some(HookThread {
+                        hook: SendHook(h),
+                        thread_id,
+                    });
+                    info!("Low-level keyboard bind hook installed on its own thread");
+                    let _ = ready_tx.send(Ok(()));
+                    run_hook_message_loop("keyboard");
+                    // The loop ended without `stop_keyboard_hook` (which takes the slot first).
+                    let mut slot = KB_HOOK_HANDLE.lock();
+                    if slot.as_ref().map(|h| h.thread_id) == Some(thread_id) {
+                        let hook = slot.take();
+                        drop(slot);
+                        crate::ipc::pick::hooks_unavailable();
+                        if let Some(hook) = hook {
+                            let _ = unsafe { UnhookWindowsHookEx(hook.hook.0) };
+                        }
+                        info!("Low-level keyboard hook removed");
+                    }
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!(
+                        "SetWindowsHookExW(WH_KEYBOARD_LL) failed: {e}"
+                    )));
+                }
+            }
+        })
+        .map_err(|e| format!("failed to spawn keyboard hook thread: {e}"))?;
+    ready_rx
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|e| format!("keyboard hook did not start: {e}"))?
 }
 
 pub fn stop_keyboard_hook() {
@@ -410,7 +450,9 @@ pub fn stop_keyboard_hook() {
         crate::ipc::pick::hooks_unavailable();
         unsafe {
             let _ = UnhookWindowsHookEx(h.hook.0);
+            let _ = PostThreadMessageW(h.thread_id, WM_STOP_HOOK_LOOP, WPARAM(0), LPARAM(0));
         }
+        info!("Low-level keyboard hook removed");
     }
 }
 
@@ -524,6 +566,10 @@ fn decide_key_event(event: KeyEvent) -> KeyVerdict {
         KEY_PRESS_WAS_REPEAT[slot].store(pressed && old, Ordering::Relaxed);
         if key_ends_animations(pressed, old) {
             crate::overlay::compositor::input_activity();
+        }
+        // Before any lock: a UI thread stuck while holding one must not stop this check.
+        if pressed && !old {
+            super::ui_watchdog::on_key_press();
         }
     }
     cancel_move_on_key(vk, pressed);
@@ -1592,6 +1638,8 @@ mod motion_tests {
     #[test]
     fn a_key_that_arrives_while_the_last_one_is_passed_on_does_not_deadlock() {
         const VK_F24: u32 = 0x87;
+        // The switcher branch is only reached with no dispatcher installed.
+        let _serial = crate::input::dispatch::TEST_SERIAL.lock();
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             crate::input::recent::force_active_for_test(true);
@@ -1623,5 +1671,27 @@ mod motion_tests {
             "the open switcher passes an unbound key on"
         );
         assert_eq!(nested, Some(LRESULT(0)), "the nested key ran to completion");
+    }
+
+    /// Windows calls a low-level hook only while the thread that installed it pumps messages,
+    /// and drops the key (or the whole hook) when that takes too long.  On the UI thread every
+    /// action, animation frame and tray menu delayed every key typed anywhere on the desktop.
+    #[test]
+    fn the_keyboard_hook_runs_on_a_thread_of_its_own() {
+        let _serial = crate::input::dispatch::TEST_SERIAL.lock();
+        let caller = unsafe { GetCurrentThreadId() };
+        start_keyboard_hook().expect("the keyboard hook installs");
+        let hook_thread = KB_HOOK_HANDLE.lock().map(|h| h.thread_id);
+        stop_keyboard_hook();
+        assert!(hook_thread.is_some(), "the hook recorded its thread");
+        assert_ne!(
+            hook_thread,
+            Some(caller),
+            "the hook must not share the caller's (the UI) thread"
+        );
+        assert!(
+            KB_HOOK_HANDLE.lock().is_none(),
+            "stopping releases the hook"
+        );
     }
 }

@@ -702,8 +702,9 @@ impl MessageLoop {
     ) {
         let running = self.running.clone();
         let quit_tx = self.quit_tx.clone();
-        // The one session UI thread: the hotkey window, the low-level keyboard hook, the
-        // compositor and decoration windows and the tray icon all pump here.
+        // The one session UI thread: the hotkey window, the compositor and decoration windows
+        // and the tray icon all pump here, and every action runs here.  The low-level keyboard
+        // hook has a thread of its own and posts its work here (see `input::dispatch`).
         let spawned = std::thread::Builder::new()
             .name("wiri-ui".to_string())
             .spawn(move || {
@@ -768,6 +769,7 @@ impl MessageLoop {
             }
         };
         info!("Hotkey window created");
+        crate::input::ui_watchdog::set_ui_window(hwnd.0 as isize);
         crate::overlay::decor::layer::attach_message_thread();
         crate::overlay::compositor::attach_message_thread();
         crate::ipc::keyboard_notify::initialize(hwnd);
@@ -986,6 +988,7 @@ impl MessageLoop {
         crate::input::touchpad::shutdown();
         crate::input::gestures::shutdown();
         crate::input::dispatch::shutdown();
+        crate::input::ui_watchdog::set_ui_window(0);
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
