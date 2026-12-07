@@ -1,6 +1,6 @@
 # Lane K: part-time DWM compositor — provisional desktop evidence
 
-Branch `meylin/sa-a4871-6b955`, implementation/config commits `7691bc8`, `7de592d`,
+Branch `lane/sa-a4871-6b955`, implementation/config commits `7691bc8`, `7de592d`,
 `4de1ca1`; live gates `267a612`. This is lane-local evidence, **not integrated
 sign-off**. The completed 2026-10-26 run was moved from `.live` to
 `.scratch/lane-k-first-live` (called `evidence/` below). The later `.live` attempt
@@ -42,7 +42,7 @@ passed; logs are `.scratch/lane-k-{build,test,check}.log`. The saved test log re
 **1216 library + 14 CLI tests**, zero failed, one ignored doctest (correcting the
 previous handoff's 1215 library count). No runtime code changed in this follow-up.
 
-TRIDARIS x64, rustc 1.95, one 1366×768 display / 1366×728 work area at 96 DPI.
+Test-laptop x64, rustc 1.95, one 1366×768 display / 1366×728 work area at 96 DPI.
 The existing reporter records **497 pass / 6 fail**
 (`.scratch/lane-k-live-report/index.html:32`). All **10 H54–H57 checks pass**
 (`evidence/summary.json:3002–3011`):

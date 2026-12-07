@@ -78,7 +78,7 @@ attempt was refused by the command auditor (shared script contents unavailable),
 and a narrow access request was recorded; it was not bypassed.
 
 The complete required locked desktop invocation against runtime commit `1e0c358`
-finished with `DONE` on TRIDARIS (one 1366x768 display, work area 1366x728):
+finished with `DONE` on test-laptop (one 1366x768 display, work area 1366x728):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\live-test.ps1 -Bin target\release -Out .live -LockWaitMinutes 120

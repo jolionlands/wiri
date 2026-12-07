@@ -62,7 +62,7 @@ Blanket "live pending" labels from earlier lane reports are historical: the
 integrated cycles above and the focused run below provide named live evidence.
 Remaining partial rows retain their specific semantic or hardware limits.
 
-**2026-10-28 PR #2 verification (`f217e15`).** Tridaris passed 1,800 native tests
+**2026-10-28 PR #2 verification (`f217e15`).** Test-laptop passed 1,800 native tests
 and all 62 checks in the affected recent-window, config, layout and overlay
 phases. Four layout rows now cite that evidence: height modes, recent-window
 fade, recent-windows off/timestamps and the repeated fade-kind row. Current
@@ -71,7 +71,7 @@ full desktop cycle completed with **775 passing / seven failing** enforced gates
 
 **2026-10-28 full-parity work in progress.** The latest completed source checkpoint
 passed **1,973 tests**, including the interactive graphics test. The preceding
-native checkpoint passed all **64** new desktop checks H81-H86 on Tridaris.
+native checkpoint passed all **64** new desktop checks H81-H86 on test-laptop.
 The affected keyboard/focus/reload checks passed
 **65/65**; a separate session run passed **8/8** after repairing a missing helper
 in the temporary focused runner. These are focused results, not a new full-cycle
@@ -116,7 +116,7 @@ BMP test with no display skip; the 245-file base graph and composed native graph
 are recorded in the evidence report. Each result retains
 its own source manifests; these results are not a
 new full desktop cycle. See the
-[R4 evidence and remaining work](2026-10-29-tridaris-r4.md).
+[R4 evidence and remaining work](2026-10-29-test-laptop-r4.md).
 
 The later floating-width lifecycle checkpoint `351065a` passed **four width
 regressions**, all **25 height controls**, the **2,070-test suite** and all
@@ -124,7 +124,7 @@ regressions**, all **25 height controls**, the **2,070-test suite** and all
 discard stale floating width indices on reload and workspace transfer; unchanged
 lists retain their indices. This is source qualification; the native-height
 result above remains bound to `69e0eb7`. See the
-[width evidence](2026-10-29-tridaris-r4.md#floating-width-list-lifecycle).
+[width evidence](2026-10-29-test-laptop-r4.md#floating-width-list-lifecycle).
 
 The tiled-height checkpoint `1cb2a25` passed **18 tiled-height cases**, **three
 follow-up cases**, all **50 height-rule controls**, the **2,091-test suite** and
@@ -134,7 +134,7 @@ replacement/reset, border/indicator constraints, legacy Grow/Shrink and
 nonactivating height layout are source-qualified. All 197 pinned inputs were
 verified; the guarded import changed only four formatted files. This adds no
 native or performance result. See the
-[tiled-height evidence](2026-10-29-tridaris-r4.md#tiled-height-ownership-and-resize).
+[tiled-height evidence](2026-10-29-test-laptop-r4.md#tiled-height-ownership-and-resize).
 
 The later durability checkpoint `3d7c8f6` passed **four retention
 cases**, all prior controls and **2,095 Rust tests**, with
@@ -143,7 +143,7 @@ Three same-config reload controls already passed in RED; native minimum-width
 refresh caused the actual 300-to-900 px request loss. At that checkpoint, only the native minimum-width caller
 preserved the height request; generic rule/config synchronization was unchanged.
 The two-file guarded import verifies all 197 inputs. See the
-[durability evidence](2026-10-29-tridaris-r4.md#tiled-height-request-durability).
+[durability evidence](2026-10-29-test-laptop-r4.md#tiled-height-request-durability).
 
 The later lifecycle checkpoint `381ce11` passed **five effective-list
 cases**, **four rule/admission cases**, all prior controls and **2,104 Rust
@@ -154,12 +154,12 @@ old rendered heights to Auto, while unchanged output overrides retain the preset
 index. Constraint refresh preserves existing direct requests and still fills
 missing opening defaults. The four-file guarded import verifies all 197 inputs
 and preserves 193 others. This adds source qualification only; see the
-[lifecycle evidence](2026-10-29-tridaris-r4.md#tiled-height-preset-list-and-constraint-lifecycle).
+[lifecycle evidence](2026-10-29-test-laptop-r4.md#tiled-height-preset-list-and-constraint-lifecycle).
 
 A separate owned run at the same `381ce11` source passed **21/21 native checks**,
 with **34 stable native/IPC observations** and **22 referenced artifacts** at
 actual 96 DPI, covering selected sole/stacked/tabbed height and reload behavior.
-See the [native tiled-height evidence](2026-10-29-tridaris-r4.md#owned-native-tiled-height-lifecycle).
+See the [native tiled-height evidence](2026-10-29-test-laptop-r4.md#owned-native-tiled-height-lifecycle).
 
 The same `381ce11` source then completed a bounded owned target-acknowledgement
 measurement: **10/10 transitions**, with target UI receipt median/max
@@ -170,7 +170,7 @@ resolvable daemon CPU increase, with 27 total managed windows and two owned
 ordinary forms/listeners. This is target-message/bounds acknowledgement, with no
 frame, historical speedup or zero-CPU certification. The first readiness failure
 retains its zero-input diagnostics; full R3 remains failed. See the
-[performance endpoints and context](2026-10-29-tridaris-r4.md#owned-target-acknowledgement-performance).
+[performance endpoints and context](2026-10-29-test-laptop-r4.md#owned-target-acknowledgement-performance).
 
 **Lane CFG config-bounds and reload checkpoint (`109de46`, `b524943`).** wiri's numeric
 config bounds are now niri's: every numeric or ranged option was compared with the pinned
@@ -225,7 +225,7 @@ of those rows plus the overview half of one backend row; the remaining rows poin
 already exist in `lane-a-camera-motion.ps1`, `lane-startup-rules.ps1`, `lane-pango.ps1`,
 `lane-pace.ps1`, `lane-cfg.ps1` or `lane-focus.ps1`, or name the one check still to write.
 
-**2026-10-31 official cycle `dab9a88` (Lane PROMOTE).** The official tridaris cycle at
+**2026-10-31 official cycle `dab9a88` (Lane PROMOTE).** The official test-laptop cycle at
 `dab9a88` (run directory `C:\wiri-dev\evidence\dab9a88-live`, 2026-10-31, 911/915 boolean gates
 passed) ran the gates that the remaining rows were waiting for: `h88_*` 10/10, `h89_*` 6/6,
 `h90_*` 2/2, `h91_*` 4/4, `h92_*` 11/11, `h94_*` 6/6, `h95_*` 8/8, `h96_*` 6/6, `h97_*` 8/8,
@@ -375,7 +375,7 @@ tests and both release builds**. A separate real BMP test passed without a
 display skip from a new frozen copy containing 251 files. Native admission-focus, physical
 mixed-DPI and the full desktop cycle remain pending; the failed full R3 stays
 recorded. All 485 matrix feature/status pairs remain unchanged: **303/396 done
-(76.5%), 93 partial, 89 N/A**. See the [R4 checkpoint](2026-10-29-tridaris-r4.md#explicit-focus-during-recent-admission).
+(76.5%), 93 partial, 89 N/A**. See the [R4 checkpoint](2026-10-29-test-laptop-r4.md#explicit-focus-during-recent-admission).
 
 **2026-10-30 action and CLI contract census.** [action-census.md](action-census.md) runs niri's own
 KDL node, CLI words and typed JSON for all 143 pinned actions through wiri's parsers, with the

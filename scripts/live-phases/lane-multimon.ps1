@@ -1,6 +1,6 @@
 # Lane MULTIMON (H99): wiri on two displays of different size and scale.
 #
-# tridaris has DISPLAY1 (1366x768 at 100%, primary, at 0,0) and DISPLAY2 (SGT HS156PC over HDMI,
+# test-laptop has DISPLAY1 (1366x768 at 100%, primary, at 0,0) and DISPLAY2 (SGT HS156PC over HDMI,
 # 1920x1080 at 125%, at 1366,0).  Every gate here observes the real desktop: physical monitor
 # rectangles and per-monitor DPI from EnumDisplayMonitors/GetDpiForMonitor, DWM's visible window
 # rectangles, the decor frames wiri paints, wiri's own `outputs`/`windows`/`workspaces` IPC and the

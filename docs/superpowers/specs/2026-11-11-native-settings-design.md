@@ -4,7 +4,7 @@ Date: 2026-11-11. Status: approved, implemented and installed locally. The subse
 
 ## Intent
 
-Make the existing Wiri window manager easy to find, install, configure, diagnose, and remove on the owner's Windows laptop. Follow Desktop Islands' native settings and Save/Revert behavior, and Hookshot's clear separation between release delivery and runtime settings. Preserve Wiri's small background footprint.
+Make the existing Wiri window manager easy to find, install, configure, diagnose, and remove on a Windows laptop. Follow the native-settings and Save/Revert behavior of comparable desktop apps, and keep release delivery clearly separate from runtime settings. Preserve Wiri's small background footprint.
 
 The owner asked for a first-class setup and configuration UI and authorized implementation with “do it.” The native Rust approach and delivery boundaries below were implemented in an isolated worktree.
 
@@ -12,18 +12,18 @@ The owner asked for a first-class setup and configuration UI and authorized impl
 
 These paths describe the verified original installation. The delivered app is now at `%LOCALAPPDATA%\Programs\Wiri`, with Start Menu and Installed Apps registration; the existing Roaming configuration stays in place.
 
-- Host: LAPTOP-14OMS4SA, Windows ARM64. Both installed PE binaries are ARM64.
-- Daemon: `C:\Users\kalli\.local\bin\wiri.exe`.
-- CLI: `C:\Users\kalli\.local\bin\wiri-ctl.exe`.
+- Host: a Windows ARM64 laptop. Both installed PE binaries are ARM64.
+- Daemon: `%USERPROFILE%\.local\bin\wiri.exe`.
+- CLI: `%USERPROFILE%\.local\bin\wiri-ctl.exe`.
 - Both report `0.1.0 (commit 8159b8f)`.
-- Config: `C:\Users\kalli\AppData\Roaming\wiri\config.kdl`. The installed offline validator accepts it.
-- Log: `C:\Users\kalli\AppData\Local\wiri\wiri.log`.
+- Config: `%APPDATA%\wiri\config.kdl`. The installed offline validator accepts it.
+- Log: `%LOCALAPPDATA%\wiri\wiri.log`.
 - Wiri was stopped at inspection. No Wiri Run-key value, named scheduled task, Start Menu shortcut, or Installed Apps record was found in the inspected per-user/system locations.
-- Source repository: `C:\Users\kalli\Development\tools\WM\wiri`. Its main checkout contains substantial existing uncommitted edits and must be preserved.
+- Source repository: a local clone. Its main checkout contains substantial existing uncommitted edits and must be preserved.
 - Existing worktree: `.claude\worktrees\wiri-shine`, branch `wiri/multimon-20261031`, HEAD `032973e`, with unrelated untracked files. Cached `origin/main` is `e5dc95b`.
 - Proposed source decision: branch the setup/settings work from verified upstream main (currently cached `e5dc95b`, a descendant of installed `8159b8f`), in a separate workspace. Leave the dirty checkout and unmerged multi-monitor branch intact. Incorporating that branch is separate work; the settings delivery does not imply it has shipped. If upstream advances before implementation, inspect that delta before choosing the pinned baseline.
 
-`INSTALLATION-AUDIT.json` holds timestamped local paths, installed hashes, and readback-verified inventory. Older July wiki claims that Wiri is uninstalled are superseded by these local observations. October Tridaris-only execution notes predate local November 4 daemon logs. Documentation's `--register-startup` examples disagree with the source's `--register-autostart`; correct the documentation when implementing setup.
+`INSTALLATION-AUDIT.json` holds timestamped local paths, installed hashes, and readback-verified inventory. Older July wiki claims that Wiri is uninstalled are superseded by these local observations. October execution notes from the test laptop predate local November 4 daemon logs. Documentation's `--register-startup` examples disagree with the source's `--register-autostart`; correct the documentation when implementing setup.
 
 ## Approaches
 
@@ -71,15 +71,15 @@ Exact widget composition and the final supported field list are builder decision
 
 ## Updates
 
-The initial app exposes installed build identity and an official release link/manual update path. Hookshot is an architectural reference, not an existing Wiri updater to enable. Automatic updates require a separately qualified download, publisher trust, staged replacement, normal shutdown, startup verification and rollback flow. Release signing/distribution credentials are not currently established by this inspection. Do not represent a remote checksum alone as publisher authentication or ship a nonfunctional Check for updates control.
+The initial app exposes installed build identity and an official release link/manual update path. There is no existing Wiri updater to enable. Automatic updates require a separately qualified download, publisher trust, staged replacement, normal shutdown, startup verification and rollback flow. Release signing/distribution credentials are not currently established by this inspection. Do not represent a remote checksum alone as publisher authentication or ship a nonfunctional Check for updates control.
 
 ## Constraints and boundaries
 
 - Preserve existing user windows, terminals, other desktop tools, and all unrelated source changes. Track and clean up only owned test processes/windows.
-- Opening settings/setup previews must not start the manager or reorganize the owner's desktop. Run any tiling/lifecycle test on an isolated desktop or the established Tridaris test host until a live-owner run is explicitly within the agreed scope.
+- Opening settings/setup previews must not start the manager or reorganize the owner's desktop. Run any tiling/lifecycle test on an isolated desktop or the dedicated test laptop until a live-owner run is explicitly within the agreed scope.
 - Standard user integrity is the default. No administrative scheduled task, uiAccess bypass, service, or unsolicited UAC flow.
 - Keep existing KDL, config lookup precedence and pipe protocol compatible. Diagnose a daemon using a different explicit config path instead of silently editing a different file.
-- Use Desktop Islands as a behavior/design reference; no unrelated game or launcher changes.
+- No unrelated game or launcher changes.
 - Use local source and verified installed state as evidence. Do not overwrite the dirty checkout or assume historical wiki paths are current.
 
 ## Acceptance and verification

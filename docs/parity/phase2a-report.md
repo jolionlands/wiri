@@ -8,7 +8,7 @@ item N" when that item changed it).
 
 ## How it was verified
 
-- **Test laptop (tridaris):** as in Phase 1: a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
+- **Test laptop (test-laptop):** as in Phase 1: a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
   display, Windows Terminal installed, shared with other tenants (about fifteen windows of theirs were on the desktop
   during the runs, which is why the live test uses relative checks, and why `h15_*` finds 14 to 16 windows at start).
 - **The official cycle** (`schtasks /run /tn wiri-cycle`): fetch the pushed branch, `cargo build --release`, `cargo test`,

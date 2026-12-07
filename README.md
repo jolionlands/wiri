@@ -181,7 +181,7 @@ These figures come from one Windows 11 x64 laptop (Intel Core i5-8350U, 1366×76
 | Animation frame interval | 16.7 ms (60 Hz), about 0.13 ms of CPU per frame |
 | Memory at rest | about 4.4 MiB private, 17.8 MiB working set |
 
-The key-press figure runs from the real `SendInput` call to the moved window's own UI thread receiving its new position, so it excludes only drawing the frame. The memory figures come from the same measured run ([details](docs/parity/2026-10-29-tridaris-r4.md#owned-target-acknowledgement-performance)). These are x64 numbers, and ARM64 measurements are still to come. The method and the raw numbers are in [docs/PERF.md](docs/PERF.md).
+The key-press figure runs from the real `SendInput` call to the moved window's own UI thread receiving its new position, so it excludes only drawing the frame. The memory figures come from the same measured run ([details](docs/parity/2026-10-29-test-laptop-r4.md#owned-target-acknowledgement-performance)). These are x64 numbers, and ARM64 measurements are still to come. The method and the raw numbers are in [docs/PERF.md](docs/PERF.md).
 
 ## Coming soon
 

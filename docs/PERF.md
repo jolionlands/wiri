@@ -5,7 +5,7 @@ All `p_*` properties in `summary.json` are numeric **information**, never pass/f
 `-1` means unavailable, not zero cost or a passing sample. Existing live gates are untouched.
 The proposed budgets below are future acceptance criteria, not enforced by this collector.
 
-## Tridaris R3 observation, 2026-10-29 UTC (`E8C1274F` source archive)
+## test-laptop R3 observation, 2026-10-29 UTC (`E8C1274F` source archive)
 
 The frozen full run `C:\wiri-dev\evidence\parity-full-r3-20261028-234058`
 finished with 735 passing and 111 failing desktop gates, 94 information entries
@@ -58,7 +58,7 @@ target/foreground ownership, focus reply and activation log. A later target-side
 geometry acknowledgement observer can separate collector wake delay; displayed
 frame timing requires separate evidence.
 
-## Historical Tridaris full-baseline checkpoint, 2026-10-28 (`f217e15`)
+## Historical test-laptop full-baseline checkpoint, 2026-10-28 (`f217e15`)
 
 The frozen full run at `C:\wiri-dev\evidence\parity-full-f217e15-20261028`
 recorded the following with 26 managed windows and two existing sentinels:
@@ -105,7 +105,7 @@ output refresh rate (`DwmGetCompositionTimingInfo().rateRefresh`, else
 measured presentation interval. The wait is armed by the first animation request and disarmed
 when the last timeline finishes (`src/animation/`); nothing at all is armed at rest.
 
-Method: one `#[ignore]` measurement test, one run, no other workload of ours, on TRIDARIS
+Method: one `#[ignore]` measurement test, one run, no other workload of ours, on test-laptop
 (Windows 11 22631, one 1366x768 display at 96 DPI) built from `2bce5dd9` plus this lane:
 
 ```powershell
@@ -248,8 +248,8 @@ passes**: the applied-state cache can suppress calls even if an extra pass happe
 ### Identity, conditions and verification
 
 Completed required live invocation on **2026-10-27**, local date verified with `Get-Date`
-on TRIDARIS immediately before this record was written. (One request for this update named
-2026-10-28; TRIDARIS reported `2026-10-27T18:10:29-07:00`, so that request was wrong and is
+on test-laptop immediately before this record was written. (One request for this update named
+2026-10-28; test-laptop reported `2026-10-27T18:10:29-07:00`, so that request was wrong and is
 not carried into the record.) Binary/source commit
 **`cc3920dffd295a4d494516fc97a8e241b3da7d62`** (`style(fmt)`: rustfmt drift in a layout
 engine test assertion), one commit above **`0ebdebf`**.
@@ -261,7 +261,7 @@ baseline now measures** — not the `af3eb30` runtime the previous record measur
 per-action tables are replaced by these deltas and remain in git history. This document is
 written after the live-tested commit, not evidence of a later runtime optimization.
 
-- **Machine:** TRIDARIS, Intel Core i5-8350U @ 1.70 GHz, 4 cores / 8 logical processors,
+- **Machine:** test-laptop, Intel Core i5-8350U @ 1.70 GHz, 4 cores / 8 logical processors,
   23.84 GiB visible memory; native x64 collector, rustc 1.95.0. One 1366×768 display,
   work area `(0,0)-(1366,728)` at 96 DPI.
 - **OS as measured by CIM:** Windows 11 **Pro 10.0.22631** (build 22631) — the same reading
@@ -439,7 +439,7 @@ the historical baseline or integrated sign-off**. The completed run is preserved
 at `.scratch/lane-k-first-live`; raw values and binary SHA-256 are in
 `lane-k/measurement.json`, with per-transition lines in `lane-k/wiri.stderr.log`.
 The binary hash is `EEEF13856581E245474AADD26EE3DFD28DFBD74FF8681FCFD5F5E3173632AFE1`.
-TRIDARIS x64, one 1366×768 display at 96 DPI, release build with warnings denied.
+Test-laptop x64, one 1366×768 display at 96 DPI, release build with warnings denied.
 The saved report has **497 pass / 6 fail**, including all ten H54–H57 passes;
 [the Lane K report](parity/lane-k-report.md) explains the H22 foreground abort.
 No additional live run was made for this documentation update.
@@ -710,7 +710,7 @@ and the official collector attribute threads identically.
 
 ### Numbers
 
-Measured on TRIDARIS (Windows 11 22631, one 1366x768 display at 96 DPI, 8 logical CPUs) on
+Measured on test-laptop (Windows 11 22631, one 1366x768 display at 96 DPI, 8 logical CPUs) on
 2026-10-31 between 04:55 and 05:11 UTC with other lanes idle but the machine shared. Each
 configuration was run three times, alternating before/after; the same probe binary measured both.
 "Before" is `.perfprobe/base-src`, an unmodified copy of `810e896` built into its own target

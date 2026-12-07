@@ -8,7 +8,7 @@ unreached H22 gates after foreground interference, not integrated sign-off. The 
 
 ## A2 integrated-branch validation — complete
 
-Branch `meylin/sa-f9cbe-6b716`, base `df229cd`; final tested source/binary **`bd71c96`**.
+Branch `lane/sa-f9cbe-6b716`, base `df229cd`; final tested source/binary **`bd71c96`**.
 The runner refused cherry-pick, so the six requested source changes were ported as
 explicit worktree edits in source order. Each part builds. Existing LF in the shared engine
 is retained; no source-branch EOL churn. No dependencies or Cargo.lock changes.
@@ -60,7 +60,7 @@ preflight quit returns 1 because its specified precondition is no daemon; it is 
 
 Evidence paths and live-versus-unit limits for each item are listed below; they now also
 refer to the integrated `.live` run. H5 additionally records foreground HWND **791226**
-(the requested float) immediately before input in `h5-move-input.json`. TRIDARIS is x64,
+(the requested float) immediately before input in `h5-move-input.json`. Test-laptop is x64,
 rustc 1.95, one 1366×768 display / 1366×728 work area at 96 DPI. The collector reports
 **Windows 11 Pro 10.0.22631**, not the Home/build 26200 description in the historical
 source report. No physical display setting changed; multi-output, non-96-DPI and physical
@@ -117,7 +117,7 @@ claim that its original desktop run occurred on this branch.
 
 ## Source-lane report (historical)
 
-Branch `meylin/sa-c6e38-6b646`, based on the unfinished decoration work in `1158e31`.
+Branch `lane/sa-c6e38-6b646`, based on the unfinished decoration work in `1158e31`.
 This is the look-and-feel lane, not a claim that every Phase 2/niri compositor feature is done.
 The two matrices record remaining partial rows. See README for recounted integrated totals;
 counts cited in this historical source section are not new integrated results.
@@ -135,7 +135,7 @@ Reference: niri `main` e19df12cf8 (v26.04-era docs).
 
 ## Environment and verification
 
-TRIDARIS: shared Windows 11 Home build 26200, x64, rustc 1.95; one **1366x768** output,
+Test-laptop: shared Windows 11 Home build 26200, x64, rustc 1.95; one **1366x768** output,
 work area **1366x728**, actual **96 DPI**. No resolution, scale or orientation changes.
 Live checks use the parent harness's machine-wide `Global\wiri-live-test` mutex, IPC, real
 keyboard/mouse injection, WinForms fixtures, observed HWND/DWM properties and desktop PNGs.

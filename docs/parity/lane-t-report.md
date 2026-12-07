@@ -1,7 +1,7 @@
 # Lane T — gestures and interactive pointer operations
 
-Original branch `meylin/sa-a9a93-6b957`, base `fb34b900`; ported in order onto
-integrated head `edb460a` on `meylin/sa-be85a-6b9ad`. Reference: pinned niri
+Original branch `lane/sa-a9a93-6b957`, base `fb34b900`; ported in order onto
+integrated head `edb460a` on `lane/sa-be85a-6b9ad`. Reference: pinned niri
 `e19df12cf8` Gestures, Configuration:-Gestures, Configuration:-Input,
 `spatial_movement_grab.rs`, `swipe_tracker.rs`, `rubber_band.rs`, and layout
 scrolling gesture code (freshly read through the source reader).
