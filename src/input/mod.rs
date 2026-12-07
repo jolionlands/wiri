@@ -25,6 +25,7 @@ pub mod system_actions;
 pub mod touch;
 pub mod touchpad;
 pub mod touchpen;
+pub mod ui_watchdog;
 
 pub use grab::{ColumnReorderGrab, MoveGrab, ResizeEdge, ResizeGrab, COLUMN_REORDER_HIT_ZONE_PX};
 pub use hotkey::{HotkeyBinding, HotkeyId};

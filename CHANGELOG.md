@@ -5,6 +5,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Shortcuts keep working (2026-12-06)
+
+- **Shortcuts no longer stop for good while the recent-windows switcher is open.** Wiri's
+  keyboard handler could lock itself up when a key arrived while it was still handing the
+  previous one to another program's keyboard handler. Every shortcut and the tray then stopped
+  until Wiri was restarted.
+- **Pressing a shortcut while the tray menu is open no longer breaks the shortcuts.** The menu
+  swallowed the message that tells Wiri new work is waiting, and no later shortcut sent another
+  one. Now every shortcut sends its own, and the work queued while the menu was open runs as
+  soon as it closes.
+- **The keyboard is never held up by Wiri's own work.** The keyboard hook now has a thread of
+  its own, so a slow action, an animation or an open menu no longer delays what you type in other
+  programs, and Windows no longer drops the hook for being slow.
+- **Starting Wiri again replaces a Wiri that hangs.** When the running Wiri does not respond,
+  starting it again ends the stuck one and takes its place, bringing back the windows hidden on
+  other workspaces. A Wiri that responds is left alone, as before.
+- **Wiri restarts itself when it hangs.** When shortcuts have waited for 10 seconds and Windows
+  reports Wiri as not responding, the next key press starts a fresh Wiri that replaces the stuck
+  one.
+
 ### Start-up guide (2026-12-01)
 
 - **The shortcut guide shown at start-up is no longer skipped now and then.** It could open a
