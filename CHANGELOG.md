@@ -18,12 +18,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The keyboard is never held up by Wiri's own work.** The keyboard hook now has a thread of
   its own, so a slow action, an animation or an open menu no longer delays what you type in other
   programs, and Windows no longer drops the hook for being slow.
-- **Starting Wiri again replaces a Wiri that hangs.** When the running Wiri does not respond,
-  starting it again ends the stuck one and takes its place, bringing back the windows hidden on
-  other workspaces. A Wiri that responds is left alone, as before.
-- **Wiri restarts itself when it hangs.** When shortcuts have waited for 10 seconds and Windows
-  reports Wiri as not responding, the next key press starts a fresh Wiri that replaces the stuck
-  one.
+- **Starting Wiri again replaces a Wiri that hangs.** When the running Wiri does not respond
+  within 5 seconds, starting it again ends the stuck one and takes its place, bringing back the
+  windows hidden on other workspaces. A Wiri that responds is left alone, as before.
+- **Wiri restarts itself when it hangs.** When shortcuts have waited for 10 seconds, the next
+  key press checks whether Wiri still responds. If it does not respond within 5 seconds, a fresh
+  Wiri starts and replaces the stuck one. An open menu or dialog still responds, so it never
+  triggers this.
 
 ### Start-up guide (2026-12-01)
 

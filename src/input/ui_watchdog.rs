@@ -4,14 +4,16 @@
 //! process stays alive, keeps its pipe and keeps tracking windows, but no shortcut does
 //! anything any more, and starting wiri again used to be refused.  The keyboard hook runs on
 //! a thread of its own, so it can see this: when a key is pressed while work has waited for
-//! the UI thread for [`STALL_LIMIT`] and Windows reports the UI thread hung, wiri starts a new
-//! copy of itself.  The new copy finds this one hung (see `crate::ipc::instance`), ends it and
-//! takes its place, restoring the hidden windows from the crash record.
+//! the UI thread for [`STALL_LIMIT`], a short-lived thread asks the UI thread's window for a
+//! no-op answer.  If none comes within `crate::ipc::instance::ANSWER_TIMEOUT_MS`, wiri starts a
+//! new copy of itself.  The new copy finds this one hung (see `crate::ipc::instance`), ends it
+//! and takes its place, restoring the hidden windows from the crash record.
 //!
-//! Nothing here polls: the check runs only on a key press, and costs one atomic load unless
-//! work is already waiting.
+//! A modal loop (the tray menu, the quit question) still answers, so it is never mistaken for
+//! a hang.  Nothing here polls: the check runs only on a key press, at most once per
+//! [`STALL_LIMIT`], and costs one atomic load unless work is already waiting.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -23,10 +25,12 @@ pub const STALL_LIMIT: Duration = Duration::from_secs(10);
 pub const MIN_UPTIME: Duration = Duration::from_secs(60);
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
-/// The UI thread's hotkey window, the one Windows reports as hung or not.
+/// The UI thread's hotkey window, the one asked for an answer.
 static UI_WINDOW: AtomicIsize = AtomicIsize::new(0);
-/// Set once a replacement has been started: one per process.
-static REPLACING: AtomicBool = AtomicBool::new(false);
+/// Set while a check runs, and for good once a replacement has been started.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// Uptime in milliseconds before which no new check starts.
+static NEXT_CHECK_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Note when input handling started (the uptime [`MIN_UPTIME`] is measured from).
 pub fn started() {
@@ -38,54 +42,62 @@ pub fn set_ui_window(hwnd: isize) {
     UI_WINDOW.store(hwnd, Ordering::Release);
 }
 
-/// Whether to start a replacement: work has waited at least [`STALL_LIMIT`], wiri has run for
-/// [`MIN_UPTIME`], Windows reports the UI thread hung, and no replacement was started yet.
-pub(crate) fn should_replace(
+/// Whether a key press should ask the UI thread for an answer: work has waited at least
+/// [`STALL_LIMIT`], wiri has run for [`MIN_UPTIME`], the last check is at least
+/// [`STALL_LIMIT`] ago, and no check or replacement is under way.
+pub(crate) fn should_check(
     waiting: Option<Duration>,
     uptime: Duration,
-    ui_hung: bool,
-    already_replacing: bool,
+    next_check: Duration,
+    busy: bool,
 ) -> bool {
-    !already_replacing
+    !busy
         && uptime >= MIN_UPTIME
+        && uptime >= next_check
         && waiting.is_some_and(|waited| waited >= STALL_LIMIT)
-        && ui_hung
 }
 
-/// Called by the keyboard hook for every fresh key press, before it takes any lock.
+/// Called by the keyboard hook for every fresh key press, before it takes any lock.  Never
+/// waits: the check itself runs on a thread of its own.
 pub fn on_key_press() {
     let waiting = super::dispatch::waiting_for();
     if !waiting.is_some_and(|waited| waited >= STALL_LIMIT) {
         return;
     }
     let uptime = STARTED.get().map(Instant::elapsed).unwrap_or_default();
-    let hwnd = UI_WINDOW.load(Ordering::Acquire);
-    // IsHungAppWindow does not wait: it says whether the thread has stopped taking messages
-    // for several seconds.  A modal loop (a menu, a message box) still takes them.
-    let hung = hwnd != 0 && unsafe { is_hung(hwnd) };
-    if !should_replace(waiting, uptime, hung, REPLACING.load(Ordering::Acquire))
-        || REPLACING.swap(true, Ordering::AcqRel)
+    let next_check = Duration::from_millis(NEXT_CHECK_MS.load(Ordering::Acquire));
+    if !should_check(waiting, uptime, next_check, BUSY.load(Ordering::Acquire))
+        || BUSY.swap(true, Ordering::AcqRel)
     {
         return;
     }
-    error!(
-        "The UI thread has not run queued work for {:.0?} and Windows reports it hung: \
-         starting a new wiri to replace this one",
-        waiting.unwrap_or_default()
-    );
-    // Off the hook thread: a key must never wait for a process to be created.
+    NEXT_CHECK_MS.store((uptime + STALL_LIMIT).as_millis() as u64, Ordering::Release);
     let spawned = std::thread::Builder::new()
-        .name("wiri-replace".to_string())
-        .spawn(start_replacement);
+        .name("wiri-watchdog".to_string())
+        .spawn(move || check_and_replace(waiting.unwrap_or_default()));
     if spawned.is_err() {
-        REPLACING.store(false, Ordering::Release);
+        BUSY.store(false, Ordering::Release);
     }
 }
 
-unsafe fn is_hung(hwnd: isize) -> bool {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
-    IsHungAppWindow(HWND(hwnd as *mut _)).as_bool()
+fn check_and_replace(waited: Duration) {
+    let hwnd = UI_WINDOW.load(Ordering::Acquire);
+    if hwnd == 0 {
+        BUSY.store(false, Ordering::Release);
+        return;
+    }
+    let timeout = crate::ipc::instance::ANSWER_TIMEOUT_MS;
+    if crate::ipc::instance::window_answers(hwnd, timeout) {
+        info!("Work has waited {waited:.0?} for the UI thread, but it answers: not replacing wiri");
+        BUSY.store(false, Ordering::Release);
+        return;
+    }
+    error!(
+        "The UI thread has not run queued work for {waited:.0?} and did not answer for \
+         {timeout} ms: starting a new wiri to replace this one"
+    );
+    // BUSY stays set: one replacement per process, unless starting it fails.
+    start_replacement();
 }
 
 /// Start this executable again with the same arguments.  It inherits `WIRI_PIPE` (the IPC
@@ -99,7 +111,7 @@ fn start_replacement() {
         Ok(exe) => exe,
         Err(e) => {
             error!("Cannot find wiri's own executable to restart it: {e}");
-            REPLACING.store(false, Ordering::Release);
+            BUSY.store(false, Ordering::Release);
             return;
         }
     };
@@ -111,7 +123,7 @@ fn start_replacement() {
         Ok(child) => info!("Started replacement wiri (pid {})", child.id()),
         Err(e) => {
             error!("Could not start a replacement wiri: {e}");
-            REPLACING.store(false, Ordering::Release);
+            BUSY.store(false, Ordering::Release);
         }
     }
 }
@@ -121,22 +133,21 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(600);
+    const NOW: Duration = Duration::ZERO;
 
     #[test]
-    fn a_hung_ui_thread_with_work_waiting_is_replaced() {
-        assert!(should_replace(Some(STALL_LIMIT), LONG, true, false));
+    fn work_waiting_past_the_limit_is_checked() {
+        assert!(should_check(Some(STALL_LIMIT), LONG, NOW, false));
     }
 
     #[test]
-    fn nothing_is_replaced_while_the_ui_thread_answers_or_has_no_old_work() {
-        // A modal loop (the tray menu, the quit question) keeps taking messages.
-        assert!(!should_replace(Some(LONG), LONG, false, false));
-        assert!(!should_replace(None, LONG, true, false), "no work waiting");
+    fn nothing_is_checked_without_old_work() {
+        assert!(!should_check(None, LONG, NOW, false), "no work waiting");
         assert!(
-            !should_replace(
+            !should_check(
                 Some(STALL_LIMIT - Duration::from_millis(1)),
                 LONG,
-                true,
+                NOW,
                 false
             ),
             "work has not waited long enough"
@@ -144,14 +155,18 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_wiri_and_a_second_attempt_are_never_replaced() {
+    fn a_fresh_wiri_a_running_check_and_a_recent_check_start_no_new_one() {
         assert!(
-            !should_replace(Some(LONG), MIN_UPTIME - Duration::from_secs(1), true, false),
+            !should_check(Some(LONG), MIN_UPTIME - Duration::from_secs(1), NOW, false),
             "a wiri that hangs at start would only be replaced by one that hangs too"
         );
         assert!(
-            !should_replace(Some(LONG), LONG, true, true),
-            "one replacement per process"
+            !should_check(Some(LONG), LONG, NOW, true),
+            "a check or replacement is under way"
+        );
+        assert!(
+            !should_check(Some(LONG), LONG, LONG + Duration::from_secs(1), false),
+            "at most one check per stall period"
         );
     }
 }

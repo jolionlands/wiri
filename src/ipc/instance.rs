@@ -3,9 +3,14 @@
 //! Starting wiri again is what a person does when it stopped answering, and the UI watchdog
 //! (`crate::input::ui_watchdog`) does the same when the UI thread hangs.  A wiri already on
 //! the pipe is replaced only when it is provably hung: the pipe's server process is a
-//! `wiri.exe` other than this one, Windows reports its UI thread hung, and it does not answer a
-//! no-op message for a few seconds.  A wiri that answers is never touched, and the new one
-//! exits as before.
+//! `wiri.exe` other than this one, and its UI thread does not answer a no-op message within
+//! [`ANSWER_TIMEOUT_MS`].  An idle wiri answers at once, a busy one within that time, and one
+//! with a menu open answers from the menu's loop; a wiri that answers is never touched, and the
+//! new one exits as before.
+//!
+//! `IsHungAppWindow` is not used: a thread stuck while no message is waiting for it still
+//! counts as "waiting for input" there (a live test froze the UI thread for 15 s and Windows
+//! never called it hung).  Sending the message makes one wait.
 
 use std::time::{Duration, Instant};
 
@@ -13,8 +18,8 @@ use tracing::{info, warn};
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 
-/// How long a hung-looking wiri gets to answer a no-op message before it is replaced.
-const ANSWER_TIMEOUT_MS: u32 = 3000;
+/// How long a running wiri gets to answer a no-op message before it counts as hung.
+pub(crate) const ANSWER_TIMEOUT_MS: u32 = 5000;
 
 /// What the probe found out about the process serving the pipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +28,6 @@ pub(crate) struct Probe {
     pub own_pid: u32,
     pub image_is_wiri: bool,
     pub ui_window_found: bool,
-    pub ui_hung: bool,
     pub ui_answers: bool,
 }
 
@@ -48,7 +52,7 @@ pub(crate) fn verdict(probe: &Probe) -> Verdict {
     if !probe.ui_window_found {
         return Verdict::Keep("the running wiri has no UI window to check");
     }
-    if !probe.ui_hung || probe.ui_answers {
+    if probe.ui_answers {
         return Verdict::Keep("the running wiri is responding");
     }
     Verdict::Replace(pid)
@@ -85,21 +89,18 @@ fn probe(pipe: &str) -> Probe {
         own_pid: std::process::id(),
         image_is_wiri: false,
         ui_window_found: false,
-        ui_hung: false,
         ui_answers: true,
     };
     let Some(pid) = probe.server_pid else {
         return probe;
     };
     probe.image_is_wiri = process_handle(pid, false).is_some_and(|h| h.is_wiri());
+    if !probe.image_is_wiri {
+        return probe;
+    }
     if let Some(hwnd) = ui_window_of(pid) {
         probe.ui_window_found = true;
-        probe.ui_hung =
-            unsafe { windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(hwnd).as_bool() };
-        // Ask only a window that already looks hung; a healthy one is not disturbed.
-        if probe.ui_hung {
-            probe.ui_answers = answers(hwnd);
-        }
+        probe.ui_answers = window_answers(hwnd.0 as isize, ANSWER_TIMEOUT_MS);
     }
     probe
 }
@@ -146,20 +147,21 @@ fn ui_window_of(pid: u32) -> Option<HWND> {
     }
 }
 
-/// Whether the window's thread answers a no-op message within [`ANSWER_TIMEOUT_MS`].
-fn answers(hwnd: HWND) -> bool {
+/// Whether the window's thread answers a no-op message within `timeout_ms`.  Blocks the
+/// calling thread for up to that long: never call it from a hook callback.
+pub(crate) fn window_answers(hwnd: isize, timeout_ms: u32) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_NULL,
     };
     let mut result = 0usize;
     let answered = unsafe {
         SendMessageTimeoutW(
-            hwnd,
+            HWND(hwnd as *mut _),
             WM_NULL,
             WPARAM(0),
             LPARAM(0),
             SMTO_BLOCK | SMTO_ABORTIFHUNG,
-            ANSWER_TIMEOUT_MS,
+            timeout_ms,
             Some(&mut result),
         )
     };
@@ -255,30 +257,22 @@ mod tests {
             own_pid: 7,
             image_is_wiri: true,
             ui_window_found: true,
-            ui_hung: true,
             ui_answers: false,
         }
     }
 
     #[test]
-    fn a_hung_wiri_that_does_not_answer_is_replaced() {
+    fn a_wiri_that_does_not_answer_is_replaced() {
         assert_eq!(verdict(&hung()), Verdict::Replace(42));
     }
 
     #[test]
-    fn a_wiri_that_answers_or_merely_looks_hung_is_kept() {
+    fn a_wiri_that_answers_is_kept() {
         let responding = Probe {
-            ui_hung: false,
             ui_answers: true,
             ..hung()
         };
         assert!(matches!(verdict(&responding), Verdict::Keep(_)));
-        // IsHungAppWindow said hung, but the window answered the no-op message after all.
-        let slow = Probe {
-            ui_answers: true,
-            ..hung()
-        };
-        assert!(matches!(verdict(&slow), Verdict::Keep(_)));
     }
 
     #[test]
