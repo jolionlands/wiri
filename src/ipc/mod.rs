@@ -4,6 +4,7 @@ mod action_census;
 mod action_options;
 pub mod client;
 pub mod codec;
+pub mod instance;
 pub mod keyboard;
 pub(crate) mod keyboard_notify;
 pub mod messages;
