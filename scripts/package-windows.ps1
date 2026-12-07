@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Out,
     [Parameter(Mandatory = $true)][string]$Target,
     [Parameter(Mandatory = $true)][string]$Compiler,
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.3.0',
     [Parameter(Mandatory = $true)][string]$BuildCommit,
     [string]$FixtureRoot,
     [string]$FixtureId,
