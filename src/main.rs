@@ -244,7 +244,9 @@ async fn run() -> Result<()> {
                 1, // 1 ms — "essentially zero, but >0 to satisfy the API"
             )
         };
-        if exists.as_bool() {
+        // A wiri that is hung (Windows reports its UI thread hung and it does not answer) is
+        // ended and replaced: starting wiri again is how a person recovers from that.
+        if exists.as_bool() && !wiri::ipc::instance::replace_if_hung(&pipe_path) {
             error!(
                 "Another wiri instance is already running (pipe {} has an active listener).",
                 pipe_path
