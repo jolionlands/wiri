@@ -8,17 +8,30 @@
   `-D warnings`, test, and build release binaries, with locked dependencies and
   two Cargo workers. There is no redundant ARM cross-build. Identical `RUSTFLAGS`
   across check/test/build avoid flag-induced rebuilds.
-- **live**: experimental, `continue-on-error`, PRs and manual CI dispatch only.
-  Downloads the matching build job's binaries instead of compiling again. Uses
-  Windows PowerShell 5.1/.NET Framework (the harness embeds C# WinForms code).
-  Artifacts are uploaded even on failure or a desktop skip.
+- **live**: experimental, `continue-on-error`, weekly on `main` (Monday 07:30 UTC)
+  and on manual CI dispatch, never on pull requests. On hosted runners a few gates
+  depend on the image (no default terminal, the desktop's own windows around
+  fullscreen), so it failed on every PR and took about an hour. Downloads the
+  matching build job's binaries instead of compiling again. Uses Windows
+  PowerShell 5.1/.NET Framework (the harness embeds C# WinForms code). Artifacts
+  are uploaded even on failure or a desktop skip.
 
 `Swatinem/rust-cache` caches the Cargo registry/git sources and target directory,
 including OS/toolchain/lockfile inputs. Each native build has its own target key;
 CI saves on main only (PRs can restore); release jobs reuse those matching native
 caches read-only. Live jobs have no Cargo work to cache.
-Superseded CI runs are cancelled; one architecture failing does not cancel the
-other architecture's diagnostics.
+A new push cancels a pull request's older run; every commit on `main` keeps its
+own run. One architecture failing does not cancel the other architecture's
+diagnostics.
+
+## Repository settings
+
+- `main` is protected: changes arrive through pull requests, and the
+  **Formatting** and both **Native build & test** checks must pass. Administrators
+  can still push in an emergency.
+- Merged pull-request branches are deleted automatically.
+- Dependabot (`.github/dependabot.yml`) opens one grouped PR a week for workflow
+  actions and one a month for minor/patch Cargo updates, plus security updates.
 
 ### Runner availability and GUI support
 
@@ -99,8 +112,21 @@ Do not run the full desktop harness on a shared build host just to validate CI.
   it checks the tag has not moved and refuses to change a published release.
   Reruns replace only these named draft assets; uploads for one tag are serialized.
 
-The release workflow never publishes automatically. Packaging validation uses
-only local fixtures (no Rust build or executable launch):
+The release workflow never publishes automatically.
+
+Cutting a release:
+
+1. A pull request sets `version` in `Cargo.toml` (and the `wiri` entry in
+   `Cargo.lock`), turns `## [Unreleased]` in `CHANGELOG.md` into
+   `## [X.Y.Z] — YYYY-MM-DD` above a new empty `[Unreleased]`, and updates the
+   compare links at the end of the changelog.
+2. After it is merged, tag the merge commit: `git tag -a vX.Y.Z -m "Wiri X.Y.Z"`
+   and `git push origin vX.Y.Z`. The tag push starts this workflow.
+3. Check the draft's ZIPs (both architectures) and `SHA256SUMS`, then publish it:
+   `gh release edit vX.Y.Z --draft=false`.
+
+Packaging validation uses only local fixtures (no Rust build or executable
+launch):
 
 ```powershell
 powershell -NoProfile -File scripts/ci/test-package-release.ps1
