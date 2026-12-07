@@ -107,6 +107,13 @@ pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+/// Open or close the switcher state directly, with no dispatcher behind it, so a test can
+/// drive the keyboard hook through its switcher branch.
+#[cfg(test)]
+pub(crate) fn force_active_for_test(active: bool) {
+    ACTIVE.store(active, Ordering::Release);
+}
+
 /// Called from WH_KEYBOARD_LL, before legacy keyboard handling. `vk` is the
 /// unmodified KBDLLHOOKSTRUCT virtual key (preserve left/right modifier codes).
 /// `foreground` is the current HWND, or zero when unavailable.
