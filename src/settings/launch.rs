@@ -33,7 +33,7 @@ const PAGE_NAMES: [&str; 6] = [
     "diagnostics",
 ];
 
-static CONFIG: Mutex<Option<PathBuf>> = parking_lot::const_mutex(None);
+static CONFIG: Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
 
 /// The config file the manager runs with; Settings opens that file.
 pub fn set_config_path(path: PathBuf) {

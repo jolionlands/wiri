@@ -190,7 +190,7 @@ impl Drop for BindingsCheatsheet {
     }
 }
 
-static GLOBAL_CHEATSHEET: Mutex<Option<Arc<BindingsCheatsheet>>> = parking_lot::const_mutex(None);
+static GLOBAL_CHEATSHEET: Mutex<Option<Arc<BindingsCheatsheet>>> = parking_lot::Mutex::new(None);
 pub fn set_global_cheatsheet(cs: Arc<BindingsCheatsheet>) {
     *GLOBAL_CHEATSHEET.lock() = Some(cs);
 }
