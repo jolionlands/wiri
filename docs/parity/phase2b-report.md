@@ -60,7 +60,7 @@ preflight quit returns 1 because its specified precondition is no daemon; it is 
 
 Evidence paths and live-versus-unit limits for each item are listed below; they now also
 refer to the integrated `.live` run. H5 additionally records foreground HWND **791226**
-(the requested float) immediately before input in `h5-move-input.json`. test-laptop is x64,
+(the requested float) immediately before input in `h5-move-input.json`. Test-laptop is x64,
 rustc 1.95, one 1366×768 display / 1366×728 work area at 96 DPI. The collector reports
 **Windows 11 Pro 10.0.22631**, not the Home/build 26200 description in the historical
 source report. No physical display setting changed; multi-output, non-96-DPI and physical
@@ -135,7 +135,7 @@ Reference: niri `main` e19df12cf8 (v26.04-era docs).
 
 ## Environment and verification
 
-test-laptop: shared Windows 11 Home build 26200, x64, rustc 1.95; one **1366x768** output,
+Test-laptop: shared Windows 11 Home build 26200, x64, rustc 1.95; one **1366x768** output,
 work area **1366x728**, actual **96 DPI**. No resolution, scale or orientation changes.
 Live checks use the parent harness's machine-wide `Global\wiri-live-test` mutex, IPC, real
 keyboard/mouse injection, WinForms fixtures, observed HWND/DWM properties and desktop PNGs.
