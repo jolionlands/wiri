@@ -214,7 +214,7 @@ impl CursorHider {
 // the runtime state
 // ---------------------------------------------------------------------------------------
 
-static HIDER: Mutex<Option<CursorHider>> = parking_lot::const_mutex(None);
+static HIDER: Mutex<Option<CursorHider>> = parking_lot::Mutex::new(None);
 /// Set while `hide-after-inactive-ms` is configured: the mouse hook reads it on every event
 /// before taking the state lock, so an unconfigured wiri costs one atomic load per event.
 static ENABLED: AtomicBool = AtomicBool::new(false);

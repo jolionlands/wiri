@@ -411,11 +411,11 @@ pub(crate) const fn mouse_vanish_set_arguments(on: bool) -> (u32, usize) {
 // the runtime state: one applier, plus the `toggle-touchpad` switch
 // ---------------------------------------------------------------------------------------
 
-static SETTINGS: Mutex<Option<PointerSettings>> = parking_lot::const_mutex(None);
+static SETTINGS: Mutex<Option<PointerSettings>> = parking_lot::Mutex::new(None);
 /// `toggle-touchpad` flipped the touchpad off (niri: reset on restart, combined with `off`).
 static TOUCHPAD_TOGGLED_OFF: AtomicBool = AtomicBool::new(false);
 static EVENT_TX: Mutex<Option<tokio::sync::broadcast::Sender<crate::ipc::IpcEvent>>> =
-    parking_lot::const_mutex(None);
+    parking_lot::Mutex::new(None);
 
 /// The real backend, or the recorder when [`DRY_RUN_ENV`] names a file.
 fn backend_from_env() -> Arc<dyn PointerSettingsBackend> {
