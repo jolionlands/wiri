@@ -126,7 +126,7 @@ gestures, elevated applications and the hook-unavailable fallback need further d
 
 ## 4. Final validation and desktop evidence
 
-Branch `meylin/sa-cb73e-6b647`; Windows 11 x64, one unchanged 1366x768 display, rustc 1.95.
+Branch `lane/sa-cb73e-6b647`; Windows 11 x64, one unchanged 1366x768 display, rustc 1.95.
 Final code passed all required commands, with `RUSTFLAGS=-D warnings` throughout:
 
 - `cargo test --release -j 2`: **923 library + 4 CLI passed**, 0 failures, 1 ignored doc example.

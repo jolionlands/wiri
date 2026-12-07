@@ -6,7 +6,7 @@ product behaviour was proven correct from daemon logs and per-gate evidence
 files; the gate, not the product, was wrong. Recorded here so the next person
 touching these gates starts from the diagnosis instead of rediscovering it.
 
-Cycle evidence base: tridaris interactive-desktop cycles at `9d846ae`
+Cycle evidence base: test-laptop interactive-desktop cycles at `9d846ae`
 (764/5), `a2c9550` (767/6), `bf6815b` (767/2), `d01caee` (767/2),
 `843a839` (767/2), `c0a9794` (768/1) and `f4157d3` (769/0), plus the hosted
 x86_64 live-desktop job passing at `a2c9550` and `f4157d3`.
@@ -24,7 +24,7 @@ end state, never an intermediate one.
 
 ## h25 warp gates (`scripts/live-phases/lane-b.ps1`)
 
-- Symptom: `h25_warp_tracks_next_focused_window` failed on tridaris three
+- Symptom: `h25_warp_tracks_next_focused_window` failed on test-laptop three
   cycles running while passing on the hosted x64 runner at the same commit.
 - Evidence: the daemon logged `Warping pointer ... point=(103,189)
   destination=(1121,364)` 897 ms after the IPC reply, but the gate had already
@@ -43,7 +43,7 @@ end state, never an intermediate one.
 ## h15 id-action setup (`scripts/live-test.ps1`)
 
 - Symptom: `h15_an_action_can_name_its_window_with_id` failed on the hosted
-  x64 runner at `9d846ae` and on tridaris at `c0a9794`, passing in between.
+  x64 runner at `9d846ae` and on test-laptop at `c0a9794`, passing in between.
 - Evidence: `h15-fullscreen-id.evidence.json` recorded `setup_pass=False`
   with the native foreground already correct at ms=36 while the daemon's
   managed focus and event stream stayed on the previous window for the whole
@@ -108,7 +108,7 @@ widening the fixture in the same change.
 
 ## PR #2 follow-up, 2026-10-28 (`wiri/live-gates-2`)
 
-The tridaris baseline at `c0509f4` recorded **763 passing / 19 failing gates**.
+The test-laptop baseline at `c0509f4` recorded **763 passing / 19 failing gates**.
 The failures included fixture defects and one product defect; the fixes below
 retain the original behavioural assertions.
 
@@ -123,7 +123,7 @@ retain the original behavioural assertions.
   then `ReadAllText` threw a sharing violation on the running daemon's redirected
   stderr. The catch marked the remaining checks false without running them.
   Both reads now use a disposed stream with `FileShare.ReadWrite`. A non-desktop
-  reproduction on tridaris failed with the old read and read the exact appended
+  reproduction on test-laptop failed with the old read and read the exact appended
   diagnostic with the new helper.
 - **h20 / `lane-a-recent.ps1`:** the disabled-switcher probe sent only F8 key-up,
   so the key-down recorder never observed the intended input. Use the existing
@@ -138,7 +138,7 @@ retain the original behavioural assertions.
   which uses the real action enum's Debug names and checks bound rows and
   replacement of the essential placeholders.
 
-Verification on tridaris after these fixes: **62/62 affected live gates pass**
+Verification on test-laptop after these fixes: **62/62 affected live gates pass**
 (16 recent-window, 18 configuration, 19 layout, 9 pointer/overlay gates), with
 no runner errors or cleanup issues. The focused runner invokes the unchanged
 phase scripts using the main harness's native types, helpers, mutex and private

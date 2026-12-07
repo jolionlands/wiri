@@ -2,7 +2,7 @@
 
 Continue the existing parity programme against niri
 `e19df12cf81ffe805609fee497da1a097066ad2f`. The user requested continued
-implementation toward full parity, primarily on Tridaris. Keep the existing
+implementation toward full parity, primarily on test-laptop. Keep the existing
 Rust/Win32 architecture and the existing parity matrices as the scope. A passing
 gate is evidence for its named behaviour, not permission to erase a remaining
 semantic difference.
@@ -49,7 +49,7 @@ unless an explicit source-backed applicability correction warrants changing it.
 
 ## Constraints and verification
 
-- All builds and native/desktop tests run on Tridaris, with `-j 2` and
+- All builds and native/desktop tests run on test-laptop, with `-j 2` and
   `RUSTFLAGS=-D warnings`. The owner laptop is for source edits and orchestration.
 - One controller owns the interactive desktop and the live-test mutex. Workers
   do not launch daemons, drive input, change system settings or kill foreign

@@ -1,7 +1,7 @@
 # Phase 2C — Lane F2: integrated focus, workspaces and monitor actions
 
-Branch `meylin/sa-f82e9-6b8a6`, integrated base `a499d20` (B/D, Phase 2B, G and H).
-This ports source lane `meylin/sa-ff818-6b717`'s `29630c1`, `d6e8af4`,
+Branch `lane/sa-f82e9-6b8a6`, integrated base `a499d20` (B/D, Phase 2B, G and H).
+This ports source lane `lane/sa-ff818-6b717`'s `29630c1`, `d6e8af4`,
 `d8becf7`, `12c1ce9` and `ee7f5b0` without replacing the integrated architecture.
 The endpoint/PID-safe performance collector already contains the equivalent of
 `12c1ce9`; its `PipeName` / `PipeNameFor` logic is retained unchanged.

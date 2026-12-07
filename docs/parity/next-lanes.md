@@ -18,7 +18,7 @@ niri source. The action census exposed two further preset-height rows previously
 marked done and confirmed software defects in both broad action/CLI rows.
 The qualified R4 source/native follow-ups close the `gaps`, `struts` and curated
 hotkey-list software gaps. Primary categories now sum to 93; a row can have
-secondary limits too. See the [R4 evidence report](2026-10-29-tridaris-r4.md#qualified-native-spacing-and-panel-follow-ups).
+secondary limits too. See the [R4 evidence report](2026-10-29-test-laptop-r4.md#qualified-native-spacing-and-panel-follow-ups).
 
 | Primary remaining condition | Layout | Config/input/IPC | Total |
 | --- | ---: | ---: | ---: |

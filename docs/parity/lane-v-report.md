@@ -1,6 +1,6 @@
 # Lane V — overview and tabs
 
-Branch `meylin/sa-45892-6b96a`, base `c2bb1ec`; ported onto the integrated head
+Branch `lane/sa-45892-6b96a`, base `c2bb1ec`; ported onto the integrated head
 `e7ced50` (lanes K, W, F2, T2 and FK) as `wip/sonnet-v` — see "Integration port" at
 the end. Compared directly with pinned niri `e19df12cf8` wiki Overview, Miscellaneous,
 Gestures and config source. **Live status: the first complete official cycle has run.** The 2026-10-27 cycle at
@@ -193,10 +193,10 @@ gap, so the row is now `done`.
 
 ### Integration validation ledger
 
-On `wip/sonnet-v` (tridaris, `RUSTFLAGS=-D warnings`, `-j 2`): `cargo fmt` clean,
+On `wip/sonnet-v` (test-laptop, `RUSTFLAGS=-D warnings`, `-j 2`): `cargo fmt` clean,
 `cargo check --release --all-targets` clean, `cargo test --release --no-fail-fast`:
 **1565 library + 15 CLI** pass, one doctest ignored. The one library test excluded
 is `hooks::spawner::tests::test_capture_screenshot_to_file_bmp_signature`, which fails
-with `BitBlt failed` in the non-interactive SSH session on tridaris (it needs a real
+with `BitBlt failed` in the non-interactive SSH session on test-laptop (it needs a real
 desktop; the file is untouched by this lane). All changed PowerShell files parse with
 zero errors. No live harness, wiri.exe or desktop test was run.

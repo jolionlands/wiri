@@ -1,6 +1,6 @@
 # Lane H — IPC and CLI completeness (2026-10-25)
 
-Branch: `meylin/sa-4b8f-6b719`, based on `df229cd`. Reference: niri main
+Branch: `lane/sa-4b8f-6b719`, based on `df229cd`. Reference: niri main
 `e19df12cf8`. External source and wiki fetches were denied in this task; they
 were not retried or bypassed. No other worker's worktree was modified.
 
@@ -90,7 +90,7 @@ was added.
 
 ## Verification
 
-On TRIDARIS (Windows 11 x64, 1366x768, rustc 1.95) all required commands passed
+On test-laptop (Windows 11 x64, 1366x768, rustc 1.95) all required commands passed
 with `RUSTFLAGS=-D warnings` and `-j 2`:
 
 - `cargo check --release --all-targets -j 2`

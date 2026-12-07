@@ -29,7 +29,7 @@ matrices cite):
 The table below is **measured**: `ipc::action_census` (`src/ipc/action_census.rs`) holds one row per
 action, asserts every niri-valid form is accepted (or, for the N/A actions, refused with an error)
 and prints the table (`cargo test --release --lib print_census_markdown -- --ignored --nocapture`
-on Tridaris, keep the lines that start with `|`).  Cells: `ok` all niri forms accepted, `n/a` all
+on test-laptop, keep the lines that start with `|`).  Cells: `ok` all niri forms accepted, `n/a` all
 refused by design, `ext` not a niri form but wiri takes it, `=` not a niri form and wiri refuses it
 too (as niri does), `-` no such form.
 
@@ -362,6 +362,6 @@ matrix B section 14) and `TestAction` (niri's own unit tests).
 
 ## Verification
 
-Tridaris, `agent-check` on `wip/sonnet-acts` at `{head}`: rustfmt clean, `cargo check --release
+Test-laptop, `agent-check` on `wip/sonnet-acts` at `{head}`: rustfmt clean, `cargo check --release
 --all-targets` with `-D warnings` clean, `cargo test --release`: {tests}.  The census was also run against
 the pre-fix parsers (RED, five failures) before the fixes were kept.
