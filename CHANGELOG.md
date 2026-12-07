@@ -26,6 +26,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Wiri starts and replaces the stuck one. An open menu or dialog still responds, so it never
   triggers this.
 
+### Leaving fullscreen (2026-12-01)
+
+- **One press of the fullscreen shortcut leaves fullscreen.** A window could still cover the
+  screen for a moment after Wiri gave it back its frame, and Wiri took that for the app going
+  fullscreen by itself, so the window stayed fullscreen until the key was pressed again. On
+  one laptop that happened on about two in five exits. For a second and a half after leaving
+  fullscreen, such a window is now sent back to its tile; an app that goes fullscreen later
+  is still followed.
+
 ### Start-up guide (2026-12-01)
 
 - **The shortcut guide shown at start-up is no longer skipped now and then.** It could open a
