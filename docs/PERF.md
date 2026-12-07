@@ -439,7 +439,7 @@ the historical baseline or integrated sign-off**. The completed run is preserved
 at `.scratch/lane-k-first-live`; raw values and binary SHA-256 are in
 `lane-k/measurement.json`, with per-transition lines in `lane-k/wiri.stderr.log`.
 The binary hash is `EEEF13856581E245474AADD26EE3DFD28DFBD74FF8681FCFD5F5E3173632AFE1`.
-test-laptop x64, one 1366×768 display at 96 DPI, release build with warnings denied.
+Test-laptop x64, one 1366×768 display at 96 DPI, release build with warnings denied.
 The saved report has **497 pass / 6 fail**, including all ten H54–H57 passes;
 [the Lane K report](parity/lane-k-report.md) explains the H22 foreground abort.
 No additional live run was made for this documentation update.

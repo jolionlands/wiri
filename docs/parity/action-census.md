@@ -362,6 +362,6 @@ matrix B section 14) and `TestAction` (niri's own unit tests).
 
 ## Verification
 
-test-laptop, `agent-check` on `wip/sonnet-acts` at `{head}`: rustfmt clean, `cargo check --release
+Test-laptop, `agent-check` on `wip/sonnet-acts` at `{head}`: rustfmt clean, `cargo check --release
 --all-targets` with `-D warnings` clean, `cargo test --release`: {tests}.  The census was also run against
 the pre-fix parsers (RED, five failures) before the fixes were kept.

@@ -7,7 +7,7 @@ niri e19df12cf81ffe805609fee497da1a097066ad2f.
 
 **Architecture:** Extend the existing Rust action/IPC, native input and scalar
 animation contracts. Integrate small independent feature lanes through one
-test-laptop build/desktop controller; retain exact source and gate evidence per row.
+Test-laptop build/desktop controller; retain exact source and gate evidence per row.
 
 **Tech Stack:** Rust, Win32, KDL, named-pipe JSON IPC, PowerShell live harness.
 

@@ -6,8 +6,8 @@ laptop, with real key presses, `wiri-ctl`, window rectangles and screenshots) or
 
 ## How it was verified
 
-- **Test laptop (test-laptop):** a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
-  display, Windows Terminal installed, rustc 1.95.  It is shared: a background job, a Automation runner, another
+- **Test laptop:** a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
+  display, Windows Terminal installed, rustc 1.95.  It is shared: other jobs, an agent runner, another
   session's builds and about thirty windows of other tenants live on the same desktop, so the live test
   uses relative checks (columns, order, overlap) instead of absolute strip positions, and presses the
   shipped default chords (`Ctrl+Alt+F8` / `F11` are taken by another tenant).
