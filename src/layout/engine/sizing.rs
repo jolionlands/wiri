@@ -50,9 +50,11 @@ impl Drop for SizingTransition {
     }
 }
 
-/// How long after a window went fullscreen a report that it no longer covers its monitor is
-/// taken for something the application did to the window (leaving fullscreen), not for the
-/// fuss it makes while its frame is taken away.
+/// How long a window is given to settle after its fullscreen state changed.  Until it has, a
+/// report that it no longer covers its monitor (it has just gone fullscreen) or that it covers
+/// it (wiri has just taken it out) is the window catching up, not the application asking for
+/// something: it makes a fuss while its frame is taken away or given back, and wiri's move
+/// reaches it a moment later.
 const FULLSCREEN_SETTLE: Duration = Duration::from_millis(1500);
 
 /// How the layout draws the tile of a window.
@@ -112,6 +114,9 @@ pub(super) struct SizingState {
     pub own_rect_beside_monitor: bool,
     /// The window has been fullscreen for a while.
     pub fullscreen_settled: bool,
+    /// wiri took the window out of fullscreen a moment ago, and it may not have reached its
+    /// tile yet.
+    pub leaving_fullscreen: bool,
 }
 
 /// What to do about a window that reports its size class.
@@ -129,6 +134,9 @@ pub(super) enum SizeReaction {
     EnterFullscreen,
     /// The window stopped covering its monitor on its own: it left fullscreen.
     LeaveFullscreen,
+    /// The window still covers its monitor just after wiri took it out of fullscreen: put it
+    /// on its tile again (once more, if it is there already).
+    KeepTile,
 }
 
 /// The decision, apart from the Win32 calls it leads to.
@@ -148,7 +156,11 @@ pub(super) fn size_reaction(
         return SizeReaction::SetMaximized(wanted);
     }
     if covers_monitor && !state.fullscreen && !state.own_rect_covers {
-        return SizeReaction::EnterFullscreen;
+        return if state.leaving_fullscreen {
+            SizeReaction::KeepTile
+        } else {
+            SizeReaction::EnterFullscreen
+        };
     }
     if !covers_monitor
         && state.fullscreen
@@ -712,12 +724,16 @@ impl TilingEngine {
                 if !was_fullscreen {
                     self.fullscreen_since.insert(member, now);
                 }
+                self.fullscreen_left_at.remove(&member);
                 if by_app && member == window_id {
                     self.app_fullscreen.insert(member);
                 }
             } else {
                 self.fullscreen_windows.remove(&member);
                 self.fullscreen_since.remove(&member);
+                if was_fullscreen && !was_app {
+                    self.fullscreen_left_at.insert(member, now);
+                }
                 self.app_fullscreen.remove(&member);
                 if self.tab_sizing_styles.get(&member) == Some(&false) {
                     self.tab_sizing_styles.remove(&member);
@@ -854,6 +870,7 @@ impl TilingEngine {
         if on {
             self.fullscreen_windows.insert(window_id);
             self.fullscreen_since.insert(window_id, Instant::now());
+            self.fullscreen_left_at.remove(&window_id);
             self.window_sizing.insert(window_id, SizingMode::Fullscreen);
             if by_app {
                 self.app_fullscreen.insert(window_id);
@@ -875,6 +892,10 @@ impl TilingEngine {
             self.fullscreen_windows.remove(&window_id);
             self.fullscreen_since.remove(&window_id);
             let by_app_before = self.app_fullscreen.remove(&window_id);
+            if !by_app_before {
+                // wiri gives the window its frame back below: it has to catch up with that.
+                self.fullscreen_left_at.insert(window_id, Instant::now());
+            }
             self.window_sizing.insert(
                 window_id,
                 if self.maximized_edges.contains(&window_id) {
@@ -1045,6 +1066,7 @@ impl TilingEngine {
         self.tab_sizing_styles.remove(&window_id);
         self.unzoom_pending.remove(&window_id);
         self.fullscreen_since.remove(&window_id);
+        self.fullscreen_left_at.remove(&window_id);
         self.apply_inherited_fullscreen(
             inherited
                 .into_iter()
@@ -1135,6 +1157,10 @@ impl TilingEngine {
                 .fullscreen_since
                 .get(&window_id)
                 .map_or(true, |since| since.elapsed() >= FULLSCREEN_SETTLE),
+            leaving_fullscreen: self
+                .fullscreen_left_at
+                .get(&window_id)
+                .is_some_and(|left| left.elapsed() < FULLSCREEN_SETTLE),
         };
         match size_reaction(zoomed, covers_monitor, state) {
             SizeReaction::Nothing => {}
@@ -1162,6 +1188,17 @@ impl TilingEngine {
             }
             SizeReaction::LeaveFullscreen => {
                 self.set_fullscreen(window_id, false, false, backend);
+            }
+            SizeReaction::KeepTile => {
+                // Its frame coming back made the window redo its size, or wiri's move has not
+                // reached it yet; or its application grew it again.  Either way the window
+                // was asked to leave fullscreen: send it to its tile once more.
+                debug!(
+                    "Window {} still covers its monitor just after leaving fullscreen: back to its tile",
+                    hwnd
+                );
+                self.applied_state.remove(&window_id);
+                self.apply_layout_for_monitor(output, backend);
             }
         }
     }
@@ -1374,6 +1411,30 @@ mod tests {
             ..SizingState::default()
         };
         assert_eq!(size_reaction(false, false, scrolled), SizeReaction::Nothing);
+    }
+
+    #[test]
+    fn a_window_that_covers_its_monitor_just_after_wiri_took_it_out_of_fullscreen_keeps_its_tile() {
+        let leaving = SizingState {
+            leaving_fullscreen: true,
+            ..SizingState::default()
+        };
+        assert_eq!(size_reaction(false, true, leaving), SizeReaction::KeepTile);
+        // Once it is on its tile, nothing is reported or done...
+        assert_eq!(size_reaction(false, false, leaving), SizeReaction::Nothing);
+        // ...a maximize button is still a maximize button...
+        assert_eq!(
+            size_reaction(true, false, leaving),
+            SizeReaction::RestoreNatively {
+                wants_maximized: true
+            }
+        );
+        // ...and made fullscreen again, it is fullscreen.
+        let again = SizingState {
+            fullscreen: true,
+            ..leaving
+        };
+        assert_eq!(size_reaction(false, true, again), SizeReaction::Nothing);
     }
 
     #[test]
@@ -2071,6 +2132,39 @@ mod tests {
     }
 
     #[test]
+    fn a_window_wiri_just_took_out_of_fullscreen_that_still_covers_its_monitor_keeps_its_tile() {
+        // The owner's laptop, 2026-12-01: 56 of 143 fullscreen toggles to leave were followed,
+        // 11 to 203 ms later, by "is fullscreen (its own doing)", and the key had to be pressed
+        // again.  The window was catching up with wiri (its frame coming back, the move to its
+        // tile on its way), not going fullscreen.
+        let mut engine = with_three_windows();
+        let two = WindowId::new(2);
+        let width_before = column_of(&engine, 2).width;
+        engine.toggle_fullscreen_for(two, &be());
+        engine.toggle_fullscreen_for(two, &be());
+        engine.window_size_class_changed(two, false, true, &be());
+        assert!(!engine.is_fullscreen(two), "the toggle left fullscreen");
+        assert!(!engine.app_fullscreen.contains(&two));
+        assert!(!column_of(&engine, 2).maximized);
+        assert_eq!(column_of(&engine, 2).width, width_before);
+        // Later, the application going fullscreen on its own is followed as before.
+        engine
+            .fullscreen_left_at
+            .insert(two, Instant::now() - Duration::from_secs(5));
+        engine.window_size_class_changed(two, false, true, &be());
+        assert!(engine.is_fullscreen(two));
+        assert!(engine.app_fullscreen.contains(&two));
+        // Leaving an application's own fullscreen leaves its frame alone: there is nothing to
+        // catch up with (none of the 55 such exits on the laptop bounced), and the
+        // application going fullscreen again is followed at once.
+        engine.toggle_fullscreen_for(two, &be());
+        assert!(!engine.is_fullscreen(two));
+        assert!(!engine.fullscreen_left_at.contains_key(&two));
+        engine.window_size_class_changed(two, false, true, &be());
+        assert!(engine.is_fullscreen(two));
+    }
+
+    #[test]
     fn a_window_wiri_put_over_the_monitor_is_not_taken_for_an_application_going_fullscreen() {
         let mut engine = with_three_windows();
         let two = WindowId::new(2);
@@ -2141,6 +2235,7 @@ mod tests {
         assert!(!engine.is_maximized_to_edges(two));
         assert!(!engine.slot_forced.contains(&two));
         assert!(!engine.fullscreen_since.contains_key(&two));
+        assert!(!engine.fullscreen_left_at.contains_key(&two));
     }
 
     #[test]
