@@ -5,13 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The live desktop harness runs weekly on main (Monday 07:30 UTC) and on demand, not per PR.
+  schedule:
+    - cron: '30 7 * * 1'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A new push supersedes a PR's older run; every commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -87,7 +91,7 @@ jobs:
         run: cargo build --release -j 2 --locked
 
       - name: Share binaries with the live job (no second Cargo build)
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: live-binaries-${{ matrix.target }}
@@ -99,7 +103,11 @@ jobs:
 
   live:
     name: Experimental live desktop (${{ matrix.target }})
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # Not on pull requests: on hosted runners a few gates depend on the image (no default
+    # terminal, the desktop's own windows around fullscreen), so the job failed on every PR,
+    # including docs-only ones, and took about an hour. PRs are gated by the format, build and
+    # test jobs; this one runs weekly and on demand, and the evidence stays in its artifact.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ${{ matrix.os }}
     continue-on-error: true
