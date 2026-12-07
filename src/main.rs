@@ -244,7 +244,9 @@ async fn run() -> Result<()> {
                 1, // 1 ms — "essentially zero, but >0 to satisfy the API"
             )
         };
-        if exists.as_bool() {
+        // A wiri that is hung (Windows reports its UI thread hung and it does not answer) is
+        // ended and replaced: starting wiri again is how a person recovers from that.
+        if exists.as_bool() && !wiri::ipc::instance::replace_if_hung(&pipe_path) {
             error!(
                 "Another wiri instance is already running (pipe {} has an active listener).",
                 pipe_path
@@ -640,10 +642,22 @@ async fn run() -> Result<()> {
         use wiri::backend::reconcile::{event_arms_reconcile, ReconcileSchedule};
         const EVENT_BURST: usize = 256;
         let mut schedule = ReconcileSchedule::starting(std::time::Instant::now());
+        let mut source_check = tokio::time::interval(wiri::backend::reconcile::PASS_INTERVAL);
+        source_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let due = schedule.deadline();
             let display_due = handle_evt.display_change_deadline();
+            let has_held_sources = engine_clone.read().has_held_sources();
             tokio::select! {
+                _ = source_check.tick(), if has_held_sources => {
+                    // Removing an HWND property does not generate a WinEvent.
+                    // Poll only the retained HWNDs, never enumerate the desktop here.
+                    let released = engine_clone.read().released_source_placements();
+                    for id in released {
+                        add_window_if_tileable(id.as_isize(), "after source placement", &handle_evt,
+                            &engine_clone, &ipc_server_events);
+                    }
+                }
                 event = event_rx.recv() => {
                     let Some(event) = event else {
                         // Every sender is gone: no window event can arrive any more.
@@ -1590,6 +1604,9 @@ fn handle_backend_event(
         BackendEvent::WindowMinimized { hwnd } => {
             // The strip closes the gap the window would leave.
             let window_id = WindowId::new(hwnd);
+            if engine.read().source_is_held(window_id) {
+                return;
+            }
             engine.write().minimize_window(window_id, handle);
             engine.write().apply_all(handle);
         }
@@ -1597,6 +1614,9 @@ fn handle_backend_event(
             // Back into its old column.  A window wiri never managed (it was minimized
             // when wiri started, or opened minimized) is added like a new one.
             let window_id = WindowId::new(hwnd);
+            if engine.read().source_is_held(window_id) {
+                return;
+            }
             if engine.read().is_minimized(window_id) {
                 engine.write().restore_window(window_id, handle);
                 engine.write().apply_all(handle);
@@ -1799,8 +1819,15 @@ fn add_window_if_tileable(
     ipc_server: &Arc<IpcServer>,
 ) -> bool {
     let window_id = WindowId::new(hwnd);
-    if engine.read().tiled_windows().contains_key(&window_id) {
-        return false;
+    {
+        let bound = wiri::window::source_placement_bound(hwnd);
+        let mut eng = engine.write();
+        if eng.note_source_placement(window_id, bound, handle) {
+            eng.apply_all(handle);
+        }
+        if bound || eng.tiled_windows().contains_key(&window_id) {
+            return false;
+        }
     }
 
     let Some(window) = live_window_info(handle, hwnd) else {
@@ -1897,6 +1924,12 @@ fn reconcile_visible_windows(
 
     for window in visible_windows {
         let window_id = WindowId::new(window.hwnd);
+        if wiri::window::source_placement_bound(window.hwnd) {
+            engine
+                .write()
+                .note_source_placement(window_id, true, handle);
+            continue;
+        }
         if engine.read().tiled_windows().contains_key(&window_id) {
             continue;
         }

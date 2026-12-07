@@ -6,8 +6,8 @@ laptop, with real key presses, `wiri-ctl`, window rectangles and screenshots) or
 
 ## How it was verified
 
-- **Test laptop (tridaris):** a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
-  display, Windows Terminal installed, rustc 1.95.  It is shared: a Neva job, a Meylin runner, another
+- **Test laptop:** a spare x64 Windows 11 Home laptop (build 10.0.26200), one 1366x768
+  display, Windows Terminal installed, rustc 1.95.  It is shared: other jobs, an agent runner, another
   session's builds and about thirty windows of other tenants live on the same desktop, so the live test
   uses relative checks (columns, order, overlap) instead of absolute strip positions, and presses the
   shipped default chords (`Ctrl+Alt+F8` / `F11` are taken by another tenant).
@@ -120,7 +120,7 @@ private: the view is asked for by its IID before its vtable is used, and a refus
 `hidden.json` marks cloaked windows, so a restart, a quit and a panic uncloak them; Alt+Tab to a cloaked window
 brings its workspace along.
 
-Verified live on tridaris (Windows 11 build 26200): the windows of the other workspace are cloaked by the shell
+Verified live on test-laptop (Windows 11 build 26200): the windows of the other workspace are cloaked by the shell
 (`DWMWA_CLOAKED` = 2) yet `IsWindowVisible`, not one pixel of their colour is drawn, the shell itself reports them in
 Alt+Tab and on the taskbar (`IApplicationView::GetShowInSwitchers`), the real `Alt+Tab` keys bring the workspace back,
 a killed wiri leaves them cloaked and the restarted one uncloaks them, and a quit leaves none cloaked.  The phase found
@@ -164,7 +164,7 @@ Official cycle (`schtasks /run /tn wiri-cycle`) on `6ea45e4`, round `round-offic
   `h11_cloaked_windows_stay_in_alt_tab_and_the_taskbar`) instead.
 - `hooks::spawner::tests::test_capture_screenshot_to_file_bmp_signature` needs the interactive desktop (`BitBlt`): it
   passes in the official cycle and fails in a plain ssh session.  Items 10 and 11 were first built and tested over ssh while
-  tridaris was on battery power (its scheduled tasks did not start on batteries until the lead changed their power
+  test-laptop was on battery power (its scheduled tasks did not start on batteries until the lead changed their power
   settings); every other test passed there.
 
 ## Timers and threads Phase 4 should remove (noticed, none added)

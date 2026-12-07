@@ -329,7 +329,7 @@ impl IpcServer {
         // probe in `main.rs` looks at the machine-wide pipe name and cannot see
         // the per-user one, so the check is made here, against the pipe that is
         // actually served.
-        if super::pipe_has_listener(&pipe) {
+        if super::pipe_has_listener(&pipe) && !super::instance::replace_if_hung(&pipe) {
             error!(
                 "Another wiri instance is already running (pipe {} has an active listener).",
                 pipe

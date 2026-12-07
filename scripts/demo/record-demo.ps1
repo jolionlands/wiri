@@ -531,7 +531,7 @@ function Test-DesktopBusy {
 }
 
 # --- stray shell popups ---------------------------------------------------------
-# A Windows 11 desktop context menu owned by explorer.exe was sitting on the tridaris
+# A Windows 11 desktop context menu owned by explorer.exe was sitting on the test-laptop
 # desktop and ended up in two takes.  Nothing in this script right-clicks: the menu was
 # already open, and the old "foreign windows" gate could not see it because a menu has no
 # window title.  So the script now takes a census of every visible top-level window, treats
@@ -547,7 +547,7 @@ $script:shellClasses = @('Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', '
                          'XamlExplorerHostIslandWindow', 'ApplicationManager_DesktopShellWindow',
                          'DesktopWindowXamlSource', 'Windows.UI.Input.InputSite.WindowClass',
                          'MultitaskingViewFrame', 'ForegroundStaging', 'Shell_InputSwitchTopLevelWindow',
-                         # StartAllBack (installed on tridaris) draws the taskbar itself
+                         # StartAllBack (installed on test-laptop) draws the taskbar itself
                          'SIBTranslucentLayer', 'TApplication')
 $script:popupClasses = @('#32768', '#32769', 'Xaml_WindowedPopupClass', 'PopupHost',
                          'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland',

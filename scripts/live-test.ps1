@@ -1,4 +1,4 @@
-# wiri live smoke test for tridaris. Runs in the interactive session (scheduled task /it).
+# wiri live smoke test for test-laptop. Runs in the interactive session (scheduled task /it).
 #
 # Phase A  three plain WinForms windows (created inside this process, no extra consoles),
 #          driven over the wiri IPC CLI; positions, focus and screenshots recorded.

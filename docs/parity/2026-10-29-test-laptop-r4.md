@@ -1,4 +1,4 @@
-# Tridaris R4 checkpoint, 2026-10-29 UTC
+# test-laptop R4 checkpoint, 2026-10-29 UTC
 
 The combined fractional-spacing, hotkey-selection and signed-axis-scroll source
 passes all 17 qualification gates. The full Rust run passed 2,037 tests: 2,016
@@ -45,7 +45,7 @@ identity or independent touchpad routing through WH_MOUSE_LL.
 
 ## Reproducible evidence
 
-All paths below are on Tridaris, under `C:\wiri-dev`:
+All paths below are on test-laptop, under `C:\wiri-dev`:
 
 | Evidence | Path relative to that directory |
 | --- | --- |
@@ -114,7 +114,7 @@ local checkout byte-for-byte or after CRLF normalization. Only the two tested
 pointer files were imported. This follow-up has no new native, graphics or
 performance result; the earlier native H87 proof remains bound to R4.
 
-Tridaris evidence prefixes under `C:\wiri-dev\evidence`:
+Test-laptop evidence prefixes under `C:\wiri-dev\evidence`:
 
 - Baseline: `pointer-origin-red-20261029-032523-b73f7b5b`.
 - Qualified fix: `pointer-origin-green-20261029-033610-532d8328`.
@@ -211,7 +211,7 @@ The run finished at 04:34:44 UTC with no error and `source_qualified=true`.
 All **194 pinned inputs** (188 compile inputs, four support files, two read
 dependencies) passed integrity checks.
 
-Tridaris evidence prefixes under `C:\wiri-dev\evidence`:
+Test-laptop evidence prefixes under `C:\wiri-dev\evidence`:
 
 - Original baseline: `floating-height-red-20261029-035435-c2d0d576`.
 - Initial 16-test GREEN: `floating-height-green-20261029-041453-8ceb8938`.
@@ -253,7 +253,7 @@ formatted files; the completed local import report matches all 195 inputs:
 **64 byte-identical / 131 differing only by CRLF normalization**. Source commit
 `69e0eb7` saves this qualified result.
 
-Tridaris evidence prefixes under `C:\wiri-dev\evidence`:
+Test-laptop evidence prefixes under `C:\wiri-dev\evidence`:
 
 - Routing RED: `floating-height-routing-red-20261029-043931-6100d922`.
 - Routing GREEN and local import report: `floating-height-routing-green-20261029-044801-e031d0de`.
@@ -573,7 +573,7 @@ clears only the resolved target's guard. Unsolicited focus and unknown targets
 retain protection. Both floating and tiled selection use the shared consumer.
 
 The expanded baseline observed **two semantic failures / two controls passed**;
-all four cases pass after the fix. Tridaris finished **24/24 source checks,
+all four cases pass after the fix. Test-laptop finished **24/24 source checks,
 2,108 Rust tests and both release builds** at 14:00:36 UTC. The full count is
 2,087 library + one daemon + 20 CLI tests; the known StatusBar doctest remains
 ignored and the BMP test ran separately. Root verified all 43 downloads and the
@@ -597,5 +597,5 @@ Native admission-focus verification is pending for this source. Earlier native
 height and performance results remain bound to `381ce11`; physical mixed-DPI
 and the full desktop cycle remain open. The failed full R3 is preserved.
 All **485 feature/status pairs** remain unchanged: **303/396 applicable done
-(76.5%), 93 partial, 89 N/A**. Eight Meylin workers returned reports; their
+(76.5%), 93 partial, 89 N/A**. Eight agent workers returned reports; their
 candidates remain subject to source review and executable qualification.

@@ -1,12 +1,11 @@
 # Native Settings delivery evidence
 
-Host: `LAPTOP-14OMS4SA`, Windows ARM64. Work began 2026-11-11 local time.
+Host: a Windows ARM64 laptop. Work began 2026-11-11 local time.
 Source is isolated in branch `feat/native-settings-20261111`, based on
 `e5dc95bd64dc4a317ba15491fa349ef2b76f9ea1`. The original dirty checkout and the
 separate multi-monitor worktree were left intact.
 
-Evidence directory on this machine:
-`C:\Users\kalli\tmp\wiri-first-class-20261111`.
+The evidence directory stayed on that machine (`%USERPROFILE%\tmp\wiri-first-class-20261111`).
 
 ## Verified before release packaging
 

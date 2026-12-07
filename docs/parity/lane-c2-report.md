@@ -1,6 +1,6 @@
 # Lane C2 â€” config, bindings, keyboard and session configuration
 
-Branch: `meylin/sa-4ac26-6b96b`, based on integrated `c2bb1ec`.
+Branch: `lane/sa-4ac26-6b96b`, based on integrated `c2bb1ec`.
 Upstream reference: niri `e19df12cf8` (configuration wiki and niri-config).
 
 ## Item 1: config system

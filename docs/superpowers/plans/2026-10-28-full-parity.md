@@ -7,7 +7,7 @@ niri e19df12cf81ffe805609fee497da1a097066ad2f.
 
 **Architecture:** Extend the existing Rust action/IPC, native input and scalar
 animation contracts. Integrate small independent feature lanes through one
-Tridaris build/desktop controller; retain exact source and gate evidence per row.
+Test-laptop build/desktop controller; retain exact source and gate evidence per row.
 
 **Tech Stack:** Rust, Win32, KDL, named-pipe JSON IPC, PowerShell live harness.
 
@@ -15,7 +15,7 @@ Tridaris build/desktop controller; retain exact source and gate evidence per row
 
 ## Global Constraints
 
-Use Tridaris for all native tests/builds, `-j 2`, warnings denied, one live desktop
+Use test-laptop for all native tests/builds, `-j 2`, warnings denied, one live desktop
 owner and the existing global mutex. Do not write global input/display settings
 or stop foreign processes. Preserve existing default behaviour and the owner's
 dirty main checkout. Source pin and the parity matrices define the target;
@@ -105,7 +105,7 @@ native adapter producing tagged wheel events. Explicit configuration only.
 
 - [x] Reconcile PR #2's four eligible layout rows and stale next-lanes claims;
   retain remaining config semantics explicitly.
-- [ ] Run full desktop harness and focused new-feature cases on Tridaris; record
+- [ ] Run full desktop harness and focused new-feature cases on test-laptop; record
   binary/source hashes and score with `live-report.py`.
 - [ ] Recount exact/partial/hardware-pending outcomes and update the next task
   list from actual remaining code, including native bounds/startup/IPC semantics.
@@ -138,7 +138,7 @@ with the floating-position worker before editing.
 
 - [x] Add decode-to-shared-parser regressions for explicit workspace targets,
   optional null references, six false-focus transfers and SpawnSh strings.
-- [x] Observe all five intended assertion failures on Tridaris in
+- [x] Observe all five intended assertion failures on test-laptop in
   `parity-typed-adapter-red.log`.
 - [x] Fix translation without changing unrelated action syntax; preserve
   Index/Name identity and reject malformed payloads.
@@ -162,7 +162,7 @@ with the floating-position worker before editing.
   policy regression before implementation.
 - [x] Add one fixed 60-second phase, reload-stable deadline, one-shot dynamic
   reevaluation and owned-overlay refresh; keep initial-scan admission separate.
-- [x] Pass 13 deterministic regressions on Tridaris.
+- [x] Pass 13 deterministic regressions on test-laptop.
 - [x] Review and run the real deadline/reload/admission desktop phase H85:
   ten checks passed in the frozen 861 checkpoint. The final R3 source has
   twenty passing startup regressions after the expiry placement fixes.
@@ -172,7 +172,7 @@ with the floating-position worker before editing.
 - [x] Observe all seven typed actions rejecting valid u64 IDs before implementation.
 - [x] Preserve lossless typed IDs and resolve current live workspace objects
   across outputs, reorder/rename/relocation and reused local keys.
-- [x] Pass wire, engine and server regressions on Tridaris, including unknown-ID
+- [x] Pass wire, engine and server regressions on test-laptop, including unknown-ID
   no-op behavior and malformed-reference rejection.
 - [x] Review, document and run desktop phase H86: ten checks passed in the
   frozen 861 checkpoint. Cross-output monitor relocation remains unverified
@@ -356,7 +356,7 @@ the older poller roadmap in PERF.md is historical.
   no-tray/no-autostart/no-startup-overlay flags. All 14 downloads and 247/253-file
   graphs were verified; cleanup passed. The first attempt's zero-input readiness
   failure and 13 artifacts remain preserved. See the
-  [endpoint definitions and proof](../../parity/2026-10-29-tridaris-r4.md#owned-target-acknowledgement-performance).
+  [endpoint definitions and proof](../../parity/2026-10-29-test-laptop-r4.md#owned-target-acknowledgement-performance).
 - [ ] Qualify frame presentation and any 16 ms budget separately; the new
   acknowledgement endpoint does not establish a historical speedup.
 - [ ] Measure focus/cursor acknowledgement and engine-lock duration around the
@@ -368,7 +368,7 @@ the older poller roadmap in PERF.md is historical.
   then a refresh-derived sleep; `src/animation/`), so animated spacing is the compositor's,
   not `16 ms + work`, and a burst is the only time a wait exists. One `#[ignore]`
   measurement test recorded median 16.663 / p95 16.703 / max 16.735 ms and 0.130 ms CPU per
-  frame on TRIDARIS (method and limits in [PERF.md](../../PERF.md#animation-clock-measurement-2026-10-30-lane-pace)).
+  frame on test-laptop (method and limits in [PERF.md](../../PERF.md#animation-clock-measurement-2026-10-30-lane-pace)).
   Still open: the official collector still runs with animations off, the `h90_*` gates are
   written but unrun, and the matrix row stays partial until a live cycle measures cadence
   and idle CPU.
@@ -476,7 +476,7 @@ physical mixed-DPI qualification keep both height rows partial.
 - [x] Qualify and import checkpoint `351065a`: width 4/4, height 25/25, full
   suite 2,070, all 15 source gates/build passing, all 196 inputs verified and
   only eight formatted files imported. See the
-  [width evidence](../../parity/2026-10-29-tridaris-r4.md#floating-width-list-lifecycle).
+  [width evidence](../../parity/2026-10-29-test-laptop-r4.md#floating-width-list-lifecycle).
 - [ ] Add native width lifecycle evidence against this checkpoint separately;
   the earlier height-native result remains bound to `69e0eb7`.
 
@@ -493,7 +493,7 @@ physical mixed-DPI qualification keep both height rows partial.
   all prior focused controls, full suite 2,091 and all 18 source gates/build passing.
   All 197 inputs qualify; only four formatted files were imported and 193 other
   inputs were preserved. See the
-  [tiled-height evidence](../../parity/2026-10-29-tridaris-r4.md#tiled-height-ownership-and-resize).
+  [tiled-height evidence](../../parity/2026-10-29-test-laptop-r4.md#tiled-height-ownership-and-resize).
 - [x] Observe durability RED: three same-config reload controls pass; the native
   minimum-width callback clears Fixed300 to 900. All 50 prior controls pass.
 - [x] Qualify `3d7c8f6`: only that caller uses nonresetting limit
@@ -501,7 +501,7 @@ physical mixed-DPI qualification keep both height rows partial.
   prior controls, 2,095 tests and 19 source
   gates/build pass. The two-file guarded import verifies all 197 inputs and
   preserves 195 others. See the
-  [durability evidence](../../parity/2026-10-29-tridaris-r4.md#tiled-height-request-durability).
+  [durability evidence](../../parity/2026-10-29-test-laptop-r4.md#tiled-height-request-durability).
 - [x] Observe combined lifecycle RED: list5 yields one pass/four semantic failures;
   reconcile4 yields one pass/three semantic failures. All 54 existing controls,
   warnings-denied all-target checking and integrity pass.
@@ -514,10 +514,10 @@ physical mixed-DPI qualification keep both height rows partial.
   defaults. Qualify `381ce11`: list5, reconcile4, all prior controls,
   2,104 tests and 21 source gates/build pass. The four-file guarded import verifies
   all 197 inputs and preserves 193 others. See the
-  [lifecycle evidence](../../parity/2026-10-29-tridaris-r4.md#tiled-height-preset-list-and-constraint-lifecycle).
+  [lifecycle evidence](../../parity/2026-10-29-test-laptop-r4.md#tiled-height-preset-list-and-constraint-lifecycle).
 - [x] Qualify selected current-source tiled heights at 96 DPI: source `381ce11`,
   native 21/34/22, one owned cleanup. See the
-  [native evidence](../../parity/2026-10-29-tridaris-r4.md#owned-native-tiled-height-lifecycle).
+  [native evidence](../../parity/2026-10-29-test-laptop-r4.md#owned-native-tiled-height-lifecycle).
   Historical floating native 14/14 remains bound to `69e0eb7`; no row promotion.
 - [ ] Obtain physical mixed-DPI and remaining lifecycle/route evidence before
   whole-row acceptance.
@@ -557,7 +557,7 @@ All 17 combined source gates passed: 2,037 full-suite Rust tests, the separate
 graphics test, seven focused groups and both pure CI fixtures. H87 native scroll
 passed 12/12 against the new frozen binaries, versus 5/12 on R3. Numeric height
 oracles were retained while repairing an integer-allocation regression. See
-[the evidence report](../../parity/2026-10-29-tridaris-r4.md).
+[the evidence report](../../parity/2026-10-29-test-laptop-r4.md).
 
 The exact immutable R4 binaries passed H87 native scroll **12/12**, Task15 native
 spacing **7/7** and Task16 native panel **7/7**; the latter two were actual 96-DPI
@@ -592,4 +592,4 @@ and froze a new 245-file source/bin base graph used by the composed native run.
 The later lifecycle native run uses its fresh 247-file base and 249-file composition.
 The matrix remains **303/396 (76.5%), 93 partial**, with no height-row promotion.
 These version-bound results do not replace the failed full R3 desktop cycle or
-provide a new performance result. See the [evidence report](../../parity/2026-10-29-tridaris-r4.md#floating-height-presets-source-qualification).
+provide a new performance result. See the [evidence report](../../parity/2026-10-29-test-laptop-r4.md#floating-height-presets-source-qualification).

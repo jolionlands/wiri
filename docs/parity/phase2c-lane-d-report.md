@@ -1,13 +1,13 @@
 # Phase 2C — Lane D: screenshots, outputs and startup (2026-10-25)
 
-Branch: `meylin/sa-d00aa-6b648`, based on `d84f04b`.
+Branch: `lane/sa-d00aa-6b648`, based on `d84f04b`.
 Reference: niri main `e19df12cf8` (v26.04 release plus main-only changes), as recorded
 in the verified gap matrices. External source/docs fetches were denied in this task;
 they were not retried or bypassed. No changes to another worker's worktree.
 
 ## Verification
 
-On TRIDARIS (Windows 11 x64, 1366x768, rustc 1.95), all required commands passed with
+On test-laptop (Windows 11 x64, 1366x768, rustc 1.95), all required commands passed with
 `RUSTFLAGS=-D warnings` and `-j 2`:
 
 - `cargo check --release --all-targets -j 2`
