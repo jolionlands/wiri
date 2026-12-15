@@ -5,10 +5,10 @@ use tracing::{info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MF_SEPARATOR, MF_STRING,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-    WM_DESTROY, WM_USER, WNDCLASSW,
+    GetCursorPos, GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MF_SEPARATOR,
+    MF_STRING, SM_CXSMICON, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_USER, WNDCLASSW,
 };
 // NIF_INFO, NIIF_INFO, NIM_MODIFY etc. come from the Shell glob below
 use windows::core::PCWSTR;
@@ -160,21 +160,11 @@ unsafe fn create_icon(
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_MESSAGE | NIF_TIP;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     let tip: Vec<u16> = "Wiri\0".encode_utf16().collect();
     nid.szTip[..tip.len().min(128)].copy_from_slice(&tip[..tip.len().min(128)]);
-
-    // Use a default system icon
-    nid.hIcon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
-        None,
-        windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
-    )
-    .ok()
-    .unwrap_or_default();
-    if nid.hIcon.is_invalid() {
-        nid.hIcon = windows::Win32::UI::WindowsAndMessaging::HICON::default();
-    }
+    nid.hIcon = crate::utils::icon::app_icon(GetSystemMetrics(SM_CXSMICON));
 
     if !Shell_NotifyIconW(NIM_ADD, &nid as *const _ as *const _).as_bool() {
         warn!("Shell_NotifyIconW NIM_ADD failed");
