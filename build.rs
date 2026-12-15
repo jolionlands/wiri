@@ -6,6 +6,9 @@
 //!
 //! It also re-runs on every build (cheap) so the version reflects the latest
 //! commit without forcing a clean rebuild.
+//!
+//! On Windows it also embeds the manifest, the application icon and the
+//! version info in every binary.
 
 use std::process::Command;
 
@@ -52,6 +55,9 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=resources/wiri.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_icon_and_version();
+    }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
             .join("resources/wiri.manifest");
@@ -86,6 +92,20 @@ fn main() {
         .unwrap_or(0);
     let (y, m, d) = days_to_ymd((secs / 86400) as i64);
     println!("cargo:rustc-env=WIRI_BUILD_DATE={:04}-{:02}-{:02}", y, m, d);
+}
+
+/// Compile icon resource 1 and the version info from Cargo.toml into every binary.
+/// A failure stops the build, so no binary ships with a blank icon.
+fn embed_icon_and_version() {
+    println!("cargo:rerun-if-changed=resources/wiri.ico");
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("resources/wiri.ico")
+        .set("CompanyName", "wiri developers")
+        .set("LegalCopyright", "Copyright (c) wiri developers")
+        .set("Comments", "https://github.com/jolionlands/wiri");
+    if let Err(e) = res.compile() {
+        panic!("compiling the Windows resources (resources/wiri.ico) failed: {e}");
+    }
 }
 
 /// Convert a Unix day count (days since 1970-01-01) to (year, month, day).
