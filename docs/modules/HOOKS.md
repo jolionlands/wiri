@@ -760,60 +760,20 @@ pub enum SystemIntegrationError {
 
 ---
 
-## Windows Resource File Handling
+## Windows Resources
 
-Resource file (.rc) for icons, version info, and manifest.
+`build.rs` embeds these in every binary when the target is Windows:
 
-### Resource File (wiri.rc)
+- **Icon resource 1** from `resources/wiri.ico`, compiled with the `winresource`
+  crate. The file holds 16, 20, 24, 32, 48, 64 and 256 px images.
+- **Version info** from `Cargo.toml`'s `version`, with the project URL as `Comments`.
+- **The manifest** `resources/wiri.manifest`, through the MSVC linker.
 
-`c
-#define IDI_WIRI_ICON 101
-#define IDI_WIRI_ICON_SM 102
+A missing icon or a failed resource compile fails the build.
 
-IDI_WIRI_ICON ICON "wiri.ico"
-IDI_WIRI_ICON_SM ICON "wiri_sm.ico"
-
-VS_VERSION_INFO VERSIONINFO
-    FILEVERSION 0, 1, 0, 0
-    PRODUCTVERSION 0, 1, 0, 0
-    FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
-    FILEFLAGS 0
-    FILEOS VOS__WINDOWS32
-    FILETYPE VFT_APP
-BEGIN
-    BLOCK "StringFileInfo"
-    BEGIN
-        BLOCK "040904B0"
-        BEGIN
-            VALUE "CompanyName", "wiri"
-            VALUE "FileDescription", "wiri tiling window manager"
-            VALUE "FileVersion", "0.1.0"
-            VALUE "ProductName", "wiri"
-        END
-    END
-END
-`
-
-### Resource Loader
-
-`ust
-pub fn load_icon(resource_id: u16) -> Result<HICON, ResourceError> {
-    unsafe {
-        let icon = LoadImageW(HINSTANCE::default(), resource_id as *const _, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE)?;
-        Ok(HICON(icon as isize))
-    }
-}
-
-pub fn load_app_icon() -> Result<HICON, ResourceError> {
-    load_icon(101).or_else(|_| unsafe { let icon = LoadIconW(None, IDI_APPLICATION)?; Ok(HICON(icon.0 as isize)) })
-}
-
-#[derive(Debug, Error)]
-pub enum ResourceError {
-    #[error("Failed to load resource: {0}")]
-    LoadFailed(#[from] Win32Error),
-}
-`
+`utils::icon::app_icon(size)` loads icon resource 1 at the requested size. The
+tray icon and the settings window use it. If the icon cannot be loaded, it logs
+a warning and returns the stock application icon.
 
 ---
 

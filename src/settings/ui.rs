@@ -13,6 +13,7 @@ use super::{
 };
 use crate::overlay::guide_paint::{self, blend, rgb, Palette, Surface};
 use crate::overlay::shortcut_guide::{self, Guide, Section};
+use crate::utils::icon::app_icon;
 use anyhow::{ensure, Context, Result};
 use std::{
     cell::RefCell,
@@ -3974,11 +3975,13 @@ impl Window {
         })
         .ok()?;
         let cursor = LoadCursorW(None, IDC_ARROW)?;
-        RegisterClassW(&WNDCLASSW {
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             hCursor: cursor,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            hIcon: app_icon(GetSystemMetrics(SM_CXICON)),
+            hIconSm: app_icon(GetSystemMetrics(SM_CXSMICON)),
             hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             lpszClassName: w!("WiriSettingsWindow"),
             ..Default::default()
