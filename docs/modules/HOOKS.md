@@ -767,9 +767,14 @@ pub enum SystemIntegrationError {
 - **Icon resource 1** from `resources/wiri.ico`, compiled with the `winresource`
   crate. The file holds 16, 20, 24, 32, 48, 64 and 256 px images.
 - **Version info** from `Cargo.toml`'s `version`, with the project URL as `Comments`.
+  Each binary gets its own copy that names it: `FileDescription` is "Wiri",
+  "Wiri Settings" or "Wiri command-line client", and `OriginalFilename` is the
+  binary's file name, so Task Manager tells the three programs apart.
 - **The manifest** `resources/wiri.manifest`, through the MSVC linker.
 
 A missing icon or a failed resource compile fails the build.
+`tests/binary_resources.rs` reads the icon and version info back from the built
+executables.
 
 `utils::icon::app_icon(size)` loads icon resource 1 at the requested size. The
 tray icon and the settings window use it. If the icon cannot be loaded, it logs

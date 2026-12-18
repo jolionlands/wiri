@@ -38,9 +38,12 @@ pub fn app_icon(size: i32) -> HICON {
 
 #[cfg(test)]
 mod tests {
+    /// `build.rs` embeds the icon in each binary, not in this library's test binary, which is
+    /// therefore the case the fallback exists for.  `tests/binary_resources.rs` checks that every
+    /// shipped binary does carry the icon.
     #[test]
-    fn the_build_embeds_the_application_icon() {
-        let icon = super::embedded_icon(16);
-        assert!(icon.is_ok(), "icon resource 1 is missing: {icon:?}");
+    fn a_missing_embedded_icon_falls_back_to_the_stock_icon() {
+        assert!(super::embedded_icon(16).is_err());
+        assert!(!super::app_icon(16).is_invalid());
     }
 }

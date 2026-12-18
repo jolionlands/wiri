@@ -94,17 +94,34 @@ fn main() {
     println!("cargo:rustc-env=WIRI_BUILD_DATE={:04}-{:02}-{:02}", y, m, d);
 }
 
-/// Compile icon resource 1 and the version info from Cargo.toml into every binary.
-/// A failure stops the build, so no binary ships with a blank icon.
+/// Every binary and the name Windows shows for it (`FileDescription`): Task Manager, the
+/// firewall prompt and the file's Properties use it.  One shared resource would name all three
+/// "wiri", and a person ending a hung Wiri in Task Manager could not tell it from Settings.
+const BINARIES: [(&str, &str); 3] = [
+    ("wiri", "Wiri"),
+    ("wiri-ctl", "Wiri command-line client"),
+    ("wiri-settings", "Wiri Settings"),
+];
+
+/// Compile icon resource 1 and the version info from Cargo.toml into each binary, with that
+/// binary's own name.  A failure stops the build, so no binary ships with a blank icon.
 fn embed_icon_and_version() {
     println!("cargo:rerun-if-changed=resources/wiri.ico");
-    let mut res = winresource::WindowsResource::new();
-    res.set_icon("resources/wiri.ico")
-        .set("CompanyName", "wiri developers")
-        .set("LegalCopyright", "Copyright (c) wiri developers")
-        .set("Comments", "https://github.com/jolionlands/wiri");
-    if let Err(e) = res.compile() {
-        panic!("compiling the Windows resources (resources/wiri.ico) failed: {e}");
+    for (binary, description) in BINARIES {
+        let original_filename = format!("{binary}.exe");
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("resources/wiri.ico")
+            .set("ProductName", "Wiri")
+            .set("FileDescription", description)
+            .set("InternalName", binary)
+            .set("OriginalFilename", &original_filename)
+            .set("CompanyName", "Wiri contributors")
+            .set("LegalCopyright", "Copyright (c) 2026 jolionlands")
+            .set("Comments", "https://github.com/jolionlands/wiri");
+        // Per binary, never `compile()` as well: both would link icon 1 into the same binary.
+        if let Err(e) = res.compile_for(binary) {
+            panic!("compiling the Windows resources for {binary} (resources/wiri.ico) failed: {e}");
+        }
     }
 }
 
