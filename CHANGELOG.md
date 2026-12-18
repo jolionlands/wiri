@@ -5,6 +5,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Wiri has its own icon (2026-12-18)
+
+- **The tray, Start, the taskbar and the Settings window show Wiri's icon.** The tray showed an
+  empty slot, and the programs had no icon of their own. (#31)
+- **Task Manager tells the three programs apart.** `wiri.exe`, `wiri-settings.exe` and
+  `wiri-ctl.exe` each carry their own name and version in their file details, so ending a stuck
+  Wiri no longer risks picking Settings instead.
+
 ## [0.3.0] — 2026-12-07
 
 ### Shortcuts keep working (2026-12-06)
