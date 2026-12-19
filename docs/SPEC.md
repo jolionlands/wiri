@@ -77,7 +77,8 @@ wiri/
 │       └── HOOKS.md
 │
 └── resources/
-    └── wiri.rc              # Windows resource file
+    ├── wiri.ico             # Application icon, embedded by build.rs
+    └── wiri.manifest        # Application manifest, embedded by build.rs
 ```
 
 ## Module Responsibilities
