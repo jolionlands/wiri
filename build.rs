@@ -6,6 +6,9 @@
 //!
 //! It also re-runs on every build (cheap) so the version reflects the latest
 //! commit without forcing a clean rebuild.
+//!
+//! On Windows it also embeds the manifest, the application icon and the
+//! version info in every binary.
 
 use std::process::Command;
 
@@ -52,6 +55,9 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=resources/wiri.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_icon_and_version();
+    }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
             .join("resources/wiri.manifest");
@@ -86,6 +92,37 @@ fn main() {
         .unwrap_or(0);
     let (y, m, d) = days_to_ymd((secs / 86400) as i64);
     println!("cargo:rustc-env=WIRI_BUILD_DATE={:04}-{:02}-{:02}", y, m, d);
+}
+
+/// Every binary and the name Windows shows for it (`FileDescription`): Task Manager, the
+/// firewall prompt and the file's Properties use it.  One shared resource would name all three
+/// "wiri", and a person ending a hung Wiri in Task Manager could not tell it from Settings.
+const BINARIES: [(&str, &str); 3] = [
+    ("wiri", "Wiri"),
+    ("wiri-ctl", "Wiri command-line client"),
+    ("wiri-settings", "Wiri Settings"),
+];
+
+/// Compile icon resource 1 and the version info from Cargo.toml into each binary, with that
+/// binary's own name.  A failure stops the build, so no binary ships with a blank icon.
+fn embed_icon_and_version() {
+    println!("cargo:rerun-if-changed=resources/wiri.ico");
+    for (binary, description) in BINARIES {
+        let original_filename = format!("{binary}.exe");
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("resources/wiri.ico")
+            .set("ProductName", "Wiri")
+            .set("FileDescription", description)
+            .set("InternalName", binary)
+            .set("OriginalFilename", &original_filename)
+            .set("CompanyName", "Wiri contributors")
+            .set("LegalCopyright", "Copyright (c) 2026 jolionlands")
+            .set("Comments", "https://github.com/jolionlands/wiri");
+        // Per binary, never `compile()` as well: both would link icon 1 into the same binary.
+        if let Err(e) = res.compile_for(binary) {
+            panic!("compiling the Windows resources for {binary} (resources/wiri.ico) failed: {e}");
+        }
+    }
 }
 
 /// Convert a Unix day count (days since 1970-01-01) to (year, month, day).

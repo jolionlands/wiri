@@ -19,6 +19,9 @@ path = "src/bin/ctl.rs"
 name = "wiri-settings"
 path = "src/bin/settings.rs"
 
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
