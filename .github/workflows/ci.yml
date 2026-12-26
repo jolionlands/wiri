@@ -90,6 +90,13 @@ jobs:
       - name: Build binaries
         run: cargo build --release -j 2 --locked
 
+      - name: Verify tray restart on a private desktop
+        shell: powershell
+        run: |
+          ./scripts/ci/test-tray-restart.ps1 `
+            -DaemonImage ./target/release/wiri.exe `
+            -EvidenceRoot (Join-Path $env:RUNNER_TEMP ("wiri-restart-" + [guid]::NewGuid()))
+
       - name: Share binaries with the live job (no second Cargo build)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

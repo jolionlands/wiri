@@ -7,8 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     GetCursorPos, GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_USER, WNDCLASSW,
+    MF_STRING, SM_CXSMICON, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_COMMAND, WM_DESTROY, WM_USER, WNDCLASSW,
 };
 // NIF_INFO, NIIF_INFO, NIM_MODIFY etc. come from the Shell glob below
 use windows::core::PCWSTR;
@@ -25,6 +25,7 @@ const ID_TRAY_FOCUS_PREV: usize = 1006;
 const ID_TRAY_SCREENSHOT: usize = 1007;
 const ID_TRAY_CAPTURE_WINDOW: usize = 1008;
 const ID_TRAY_SETTINGS: usize = 1009;
+const ID_TRAY_RESTART: usize = 1010;
 
 /// Wakes whoever polls [`TrayIcon::try_recv_action`] (the daemon's main loop): a tray click is
 /// the only thing that puts an action in the channel, so the poller sleeps until this fires
@@ -66,6 +67,8 @@ pub enum TrayAction {
     /// HWND via the engine just before dispatch — so the menu always
     /// captures whatever the user was last focused on.
     CaptureWindow,
+    /// Hand the layout to a new daemon and shut this one down gracefully.
+    Restart,
     /// Quit wiri.
     Quit,
 }
@@ -333,6 +336,7 @@ impl TrayIcon {
                         ID_TRAY_CAPTURE_WINDOW => {
                             send_action(tx, TrayAction::CaptureWindow);
                         }
+                        ID_TRAY_RESTART => send_action(tx, TrayAction::Restart),
                         ID_TRAY_QUIT => {
                             send_action(tx, TrayAction::Quit);
                         }
@@ -412,6 +416,7 @@ impl TrayIcon {
             let reload_text: Vec<u16> = "Reload config\0".encode_utf16().collect();
             let open_dir_text: Vec<u16> = "Open config folder\0".encode_utf16().collect();
             let about_text: Vec<u16> = "About Wiri\0".encode_utf16().collect();
+            let restart_text: Vec<u16> = "Restart Wiri\0".encode_utf16().collect();
             let quit_text: Vec<u16> = "Quit Wiri\0".encode_utf16().collect();
 
             let settings_text: Vec<u16> = "Settings\0".encode_utf16().collect();
@@ -469,6 +474,14 @@ impl TrayIcon {
             .ok();
             AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null()).ok();
             AppendMenuW(hmenu, MF_STRING, ID_TRAY_ABOUT, PCWSTR(about_text.as_ptr())).ok();
+            AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null()).ok();
+            AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_RESTART,
+                PCWSTR(restart_text.as_ptr()),
+            )
+            .ok();
             AppendMenuW(hmenu, MF_STRING, ID_TRAY_QUIT, PCWSTR(quit_text.as_ptr())).ok();
 
             let mut pt = POINT { x: 0, y: 0 };
@@ -478,9 +491,10 @@ impl TrayIcon {
 
             // Set foreground window so the menu dismisses properly
             let _ = SetForegroundWindow(hwnd);
+            // The tray window handles the selection through WM_COMMAND.
             let _ = TrackPopupMenu(
                 hmenu,
-                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                TPM_LEFTALIGN | TPM_RIGHTBUTTON,
                 pt.x,
                 pt.y,
                 0,

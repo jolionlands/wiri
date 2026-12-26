@@ -10,6 +10,8 @@
 // console so `cargo run` / `cargo test` output stays visible.
 #![cfg_attr(not(any(debug_assertions, test)), windows_subsystem = "windows")]
 
+mod restart;
+
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
@@ -190,6 +192,10 @@ async fn run() -> Result<()> {
         .with(file_layer)
         .with(filter)
         .init();
+
+    // A tray replacement must not run the single-instance probe, restore
+    // windows or install hooks until its predecessor is completely gone.
+    let resume = restart::receive().inspect_err(|e| error!("Restart failed: {e:#}"))?;
 
     info!("╔══════════════════════════════════════════╗");
     info!("║ wiri - Scrollable Tiling WM              ║");
@@ -551,6 +557,9 @@ async fn run() -> Result<()> {
             );
             // Lane D: an explicit startup focus takes precedence over enumeration/OS focus.
             wiri::backend::output_runtime::focus_at_startup(&config, &backend_handle, &mut eng);
+            if let Some(layout) = resume {
+                layout.restore(&mut eng, &backend_handle);
+            }
             eng.reveal_focused();
             eng.apply_all(&backend_handle);
         }
@@ -1094,6 +1103,22 @@ async fn run() -> Result<()> {
                     // user-driven reloads, e.g. after editing the file in a different
                     // editor) — load directly from disk and re-apply everything.
                     reload.from_disk(&system);
+                }
+                TrayAction::Restart => {
+                    let layout = restart::Layout::capture(&engine.read());
+                    match restart::start(&reload.config_path, args.verbose, &layout).await {
+                        Ok(pid) => {
+                            info!("Tray: restarting Wiri (replacement pid {pid})");
+                            break 'main;
+                        }
+                        Err(e) => {
+                            error!("Tray: restart failed, keeping this session: {e:#}");
+                            let _ = system.tray_icon().show_balloon(
+                                "Wiri could not restart",
+                                "This session is still running. See wiri.log for details.",
+                            );
+                        }
+                    }
                 }
                 TrayAction::Quit => {
                     info!("Quit requested via tray icon");

@@ -21,7 +21,7 @@ public sealed class WiriOwnedProcess {
     }
 }
 
-public sealed class WiriNativeDesktop : IDisposable {
+public sealed partial class WiriNativeDesktop : IDisposable {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     private struct StartupInfo {
         public int cb; public string reserved, desktop, title;
@@ -146,6 +146,9 @@ public sealed class WiriNativeDesktop : IDisposable {
         } finally { Marshal.FreeHGlobal(environment); }
     }
     public string[] DiscoverUnexpectedChildren() {
+        return DiscoverUnexpectedChildren(null);
+    }
+    private string[] DiscoverUnexpectedChildren(WiriOwnedProcess replacing) {
         List<string> unexpected = new List<string>(); bool added;
         do {
             added = false;
@@ -157,13 +160,17 @@ public sealed class WiriNativeDesktop : IDisposable {
                 while (more) {
                     bool known = owned.Exists(delegate(WiriOwnedProcess p) { return p.Id == entry.processId; });
                     bool liveParent = owned.Exists(delegate(WiriOwnedProcess p) { return p.Id == entry.parentId && p.Alive; });
-                    if (!known && liveParent) {
+                    // The handed-off parent can exit between polls. Its retained
+                    // handle, parent ID and the fixture's exact image still apply.
+                    bool successor = replacing != null && replacing.Id == entry.parentId;
+                    if (!known && (liveParent || successor)) {
                         IntPtr handle = OpenProcess(0x101001, false, entry.processId);
                         if (handle != IntPtr.Zero) {
                             uint size = 32768; StringBuilder image = new StringBuilder((int)size);
                             if (!QueryFullProcessImageName(handle, 0, image, ref size)) { CloseHandle(handle); throw new Win32Exception(); }
                             string path = Path.GetFullPath(image.ToString());
-                            if (!allowedImages.Contains(path)) {
+                            if (!allowedImages.Contains(path) ||
+                                (successor && !String.Equals(replacing.Image, path, StringComparison.OrdinalIgnoreCase))) {
                                 CloseHandle(handle);
                                 OwnershipAudit.Add("EXCLUDED descendant " + entry.processId + " parent " + entry.parentId + " " + path);
                                 throw new InvalidOperationException("Unexpected descendant image; it was not adopted or terminated: " + path);

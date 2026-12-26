@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Restart from the tray
+
+- **Restart Wiri** hands the current workspace layout to a fresh process that opens the active
+  config and skips startup commands. If the replacement cannot launch or accept the layout,
+  the current session stays open. See [#30](https://github.com/jolionlands/wiri/issues/30).
+
 ### Wiri has its own icon (2026-12-18)
 
 - **The tray, Start, the taskbar and the Settings window show Wiri's icon.** The tray showed an

@@ -6,8 +6,8 @@
 - **build**: native x64 on `windows-latest`, native ARM64 on `windows-11-arm`.
   Both verify the runner architecture and Rust host, then check all targets with
   `-D warnings`, test, and build release binaries, with locked dependencies and
-  two Cargo workers. There is no redundant ARM cross-build. Identical `RUSTFLAGS`
-  across check/test/build avoid flag-induced rebuilds.
+  two Cargo workers. Each tests tray restart on a private desktop with the built
+  binary. Identical `RUSTFLAGS` across check/test/build avoid flag-induced rebuilds.
 - **live**: experimental, `continue-on-error`, weekly on `main` (Monday 07:30 UTC)
   and on manual CI dispatch, never on pull requests. On hosted runners a few gates
   depend on the image (no default terminal, the desktop's own windows around
@@ -23,6 +23,26 @@ caches read-only. Live jobs have no Cargo work to cache.
 A new push cancels a pull request's older run; every commit on `main` keeps its
 own run. One architecture failing does not cancel the other architecture's
 diagnostics.
+
+## Tray restart on an isolated desktop
+
+Run this smoke test from Windows PowerShell 5.1 with a fresh evidence directory.
+It copies the daemon, builds three test windows and uses a separate desktop,
+config, log and IPC pipe. It never switches desktops or sends global input.
+
+```powershell
+cargo build --locked --release --bin wiri
+.\scripts\ci\test-tray-restart.ps1 `
+    -DaemonImage .\target\release\wiri.exe `
+    -EvidenceRoot (Join-Path $env:TEMP ("wiri-restart-" + [guid]::NewGuid()))
+```
+
+The fixture posts the right-click notification to Wiri's tray window and
+selects the real popup commands. It checks that a missing executable leaves
+the original process responsive, then restarts twice and quits. The result
+file records process IDs, layout and visibility, startup command count and
+any forced cleanup. A private desktop has no Explorer notification area, so
+the test cannot check the icon's appearance or Explorer delivering the click.
 
 ## Repository settings
 
