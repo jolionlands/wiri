@@ -63,7 +63,12 @@ cargo build --release
 
 The build produces `wiri.exe` (the window manager), `wiri-ctl.exe` (the command-line client), and `wiri-settings.exe` (native configuration). Open Settings to configure Wiri before starting window management. This branch also builds a per-user Windows installer with Start Menu shortcuts, repair and removal: see [Windows setup](docs/WINDOWS-SETUP.md). Public v0.1.0 downloads contain the earlier two-binary portable release; the setup/settings build has not been published there.
 
-A tray icon appears when the manager runs. Click it to open Settings; the context menu retains the other commands. To quit, run `wiri-ctl quit`, use the tray menu, or press `Ctrl+Alt+Shift+Q`. Turn on **Start with Windows** on the Settings Home page for the selected config. The daemon's CLI alternative is `wiri.exe --register-autostart`; it writes only to your per-user Run key.
+Click the tray icon to open Settings. Right-click it to **Reload config**, **Restart Wiri**, or **Quit Wiri**.
+Restart reopens the active config and restores the workspace layout without launching startup apps again.
+If the connected displays change during the restart, Wiri uses the new display layout.
+You can also quit with `wiri-ctl quit` or `Ctrl+Alt+Shift+Q`.
+
+Turn on **Start with Windows** on the Settings Home page for the selected config. The daemon's CLI alternative is `wiri.exe --register-autostart`, which writes only to your per-user Run key.
 
 wiri normally reads `%APPDATA%\wiri\config.kdl`. Use [native Settings](docs/NATIVE-SETTINGS.md) for common changes, or edit the KDL directly. The full walkthrough is in [docs/QUICKSTART.md](docs/QUICKSTART.md).
 

@@ -413,7 +413,7 @@ impl Default for Column {
 ///                splits produce a spiral arrangement where each tile takes half of
 ///                the remaining rectangle. Implemented in
 ///                `TilingEngine::calculate_positions_spiral`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkspaceLayout {
     /// Default: horizontal scrollable tiling (niri-style).
     Scrolling,
