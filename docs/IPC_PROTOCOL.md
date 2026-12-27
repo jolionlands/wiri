@@ -236,7 +236,11 @@ position. The dimensions exclude invisible resize borders.
 For both requests, Wiri reads back the visible frame for the window list and
 the corresponding event. Windows can round coordinates, and the application
 can enforce size limits. If the window is still busy after a short wait, Wiri
-reports the queued target. The application may adjust that target later.
+reports the queued target. For up to five seconds Wiri checks whether the
+application adjusted that target. If it did, Wiri corrects the window list
+and sends `window_moved` or `window_resized` for the changed values. A new
+placement supersedes the pending check. A window that stays unresponsive
+past the deadline may still show the queued target.
 
 ---
 

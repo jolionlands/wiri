@@ -840,6 +840,13 @@ impl BackendHandle {
         self.windows.read().get(&hwnd).cloned()
     }
 
+    /// A placement result must not reinsert a closed window or undo a cache refresh.
+    pub(crate) fn update_cached_bounds(&self, hwnd: isize, bounds: Rect) {
+        if let Some(info) = self.windows.write().get_mut(&hwnd) {
+            info.bounds = bounds;
+        }
+    }
+
     /// Refresh the backend cache from currently visible top-level windows and
     /// return the visible snapshot. Hidden valid HWNDs remain cached so wiri can
     /// keep tracking windows it hid on inactive workspaces.
@@ -1436,7 +1443,8 @@ impl BackendHandle {
 // Self-applied tracker — concrete inherent methods, NOT part of BackendApi.
 // ---------------------------------------------------------------------------
 impl BackendHandle {
-    /// Record that wiri just called SetWindowPos for `hwnd`.
+    /// Record a SetWindowPos call for `hwnd`, or refresh it while the
+    /// application is still processing our asynchronous placement.
     /// The WinEvent hook will suppress the resulting EVENT_OBJECT_LOCATIONCHANGE
     /// for up to SELF_APPLIED_RECENT_MS milliseconds.
     pub fn mark_self_applied(&self, hwnd: isize) {

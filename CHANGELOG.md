@@ -9,7 +9,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Repeating `wiri-ctl move-window` no longer grows a window, and repeating
   `resize-window` no longer shifts it. IPC reports the visible frame after
-  Windows rounds coordinates or the app enforces a minimum size.
+  Windows rounds coordinates or the app enforces a minimum size. If a busy
+  app adjusts a queued request within five seconds, Wiri updates the
+  window list and sends a correction to subscribers.
 
 ## [0.3.1] — 2026-12-27
 
