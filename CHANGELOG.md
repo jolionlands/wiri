@@ -7,6 +7,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Crash reports
 
+- Wiri now logs a slow window event registration after two seconds and allows
+  up to five minutes for startup hooks. If startup fails, the log records why. (#30)
 - A Rust panic in Wiri now leaves the build version, thread, source location and
   message in `wiri.log`, even when launched from Explorer. (#30)
 

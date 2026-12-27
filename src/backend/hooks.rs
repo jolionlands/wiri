@@ -1,14 +1,16 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_USER,
+    DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
+    PM_NOREMOVE, WM_USER,
 };
 
 use super::{BackendHandle, ForegroundStamp, WindowInfo};
@@ -43,24 +45,90 @@ pub struct WinEventHook {
     hook_count: usize,
 }
 
+// A single SetWinEventHook call has taken over three minutes on a managed
+// machine. Warn at the old deadline, then cap the whole registration sequence.
+const SLOW_START: Duration = Duration::from_secs(2);
+const STARTUP_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug)]
+enum Startup {
+    Registering(u32, u32),
+    Finished { thread_id: u32, hook_count: usize },
+}
+
+fn hand_off_hooks(ready: &SyncSender<Startup>, thread_id: u32, hook_count: usize) -> bool {
+    ready
+        .send(Startup::Finished {
+            thread_id,
+            hook_count,
+        })
+        .is_ok()
+        && hook_count > 0
+}
+
+fn wait_for_hooks(
+    mut receive: impl FnMut(Duration) -> Result<Startup, RecvTimeoutError>,
+) -> Result<(u32, usize)> {
+    let started = Instant::now();
+    let mut deadline = SLOW_START;
+    let mut pending = String::from("initializing the WinEventHook thread");
+    loop {
+        match receive(deadline.saturating_sub(started.elapsed())) {
+            Ok(Startup::Registering(min, max)) => {
+                pending = format!("calling SetWinEventHook for range 0x{min:04X}-0x{max:04X}");
+            }
+            Ok(Startup::Finished { hook_count: 0, .. }) => {
+                bail!("All SetWinEventHook registrations failed");
+            }
+            Ok(Startup::Finished {
+                thread_id,
+                hook_count,
+            }) => {
+                if deadline == STARTUP_LIMIT {
+                    info!(
+                        "WinEventHook ready after {:.1}s",
+                        started.elapsed().as_secs_f32()
+                    );
+                }
+                return Ok((thread_id, hook_count));
+            }
+            Err(RecvTimeoutError::Timeout) if deadline == SLOW_START => {
+                warn!(
+                    "WinEventHook startup is slow, still {pending} after {}s ({}s total limit)",
+                    SLOW_START.as_secs(),
+                    STARTUP_LIMIT.as_secs()
+                );
+                deadline = STARTUP_LIMIT;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                bail!(
+                    "WinEventHook startup timed out after {}s while {pending}",
+                    STARTUP_LIMIT.as_secs()
+                );
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                bail!("WinEventHook thread exited before startup completed while {pending}");
+            }
+        }
+    }
+}
+
 impl WinEventHook {
     pub fn new(_backend: BackendHandle) -> Result<Self> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        // A rendezvous means a late worker cannot start pumping events into a
+        // dropped backend. It must hand readiness directly to the constructor.
+        let (ready_tx, ready_rx) = sync_channel(0);
         std::thread::Builder::new()
             .name("wiri-winevent-hook".to_string())
             .spawn(move || {
                 let thread_id = unsafe { GetCurrentThreadId() };
-                let hooks = register_winevent_hooks();
-                if hooks.is_empty() {
-                    let _ = ready_tx.send(Err(anyhow::anyhow!(
-                        "All SetWinEventHook registrations failed"
-                    )));
-                    return;
-                }
-
+                // Create the message queue before Drop can post the stop message.
+                let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
+                let hooks = register_winevent_hooks(&ready_tx);
                 let hook_count = hooks.len();
-                let _ = ready_tx.send(Ok((thread_id, hook_count)));
-                run_winevent_message_loop();
+                if hand_off_hooks(&ready_tx, thread_id, hook_count) {
+                    run_winevent_message_loop();
+                }
                 for hook in hooks {
                     unsafe {
                         let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(hook);
@@ -70,11 +138,10 @@ impl WinEventHook {
                     "WinEventHook thread exited, {} hooks unregistered",
                     hook_count
                 );
-            })?;
+            })
+            .context("Could not start the WinEventHook thread")?;
 
-        let (thread_id, hook_count) = ready_rx
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|e| anyhow::anyhow!("WinEventHook did not start: {}", e))??;
+        let (thread_id, hook_count) = wait_for_hooks(|timeout| ready_rx.recv_timeout(timeout))?;
 
         Ok(Self {
             thread_id,
@@ -98,7 +165,7 @@ impl Drop for WinEventHook {
     }
 }
 
-fn register_winevent_hooks() -> Vec<HWINEVENTHOOK> {
+fn register_winevent_hooks(ready: &SyncSender<Startup>) -> Vec<HWINEVENTHOOK> {
     let handle = match unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) } {
         Ok(handle) => handle,
         Err(e) => {
@@ -121,6 +188,13 @@ fn register_winevent_hooks() -> Vec<HWINEVENTHOOK> {
 
     let mut hooks = Vec::new();
     for (event_min, event_max) in event_ranges {
+        if ready
+            .send(Startup::Registering(*event_min, *event_max))
+            .is_err()
+        {
+            break;
+        }
+        let started = Instant::now();
         let hook = unsafe {
             SetWinEventHook(
                 *event_min,
@@ -134,13 +208,17 @@ fn register_winevent_hooks() -> Vec<HWINEVENTHOOK> {
         };
         if hook.is_invalid() {
             warn!(
-                "SetWinEventHook failed for range 0x{:04X}-0x{:04X}",
-                event_min, event_max
+                "SetWinEventHook failed for range 0x{:04X}-0x{:04X} after {}ms",
+                event_min,
+                event_max,
+                started.elapsed().as_millis()
             );
         } else {
             info!(
-                "Registered WinEvent hook for range 0x{:04X}-0x{:04X}",
-                event_min, event_max
+                "Registered WinEvent hook for range 0x{:04X}-0x{:04X} in {}ms",
+                event_min,
+                event_max,
+                started.elapsed().as_millis()
             );
             hooks.push(hook);
         }
@@ -171,6 +249,74 @@ fn window_event_object(event: u32, object: i32, child: i32) -> bool {
 #[cfg(test)]
 mod event_tests {
     use super::*;
+
+    #[test]
+    fn a_slow_location_hook_can_finish_after_the_warning() {
+        let mut replies = [
+            Ok(Startup::Registering(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+            )),
+            Err(RecvTimeoutError::Timeout),
+            Ok(Startup::Finished {
+                thread_id: 42,
+                hook_count: 9,
+            }),
+        ]
+        .into_iter();
+        let mut timeouts = Vec::new();
+        let hooks = wait_for_hooks(|timeout| {
+            timeouts.push(timeout);
+            replies.next().unwrap()
+        })
+        .unwrap();
+        assert_eq!(hooks, (42, 9));
+        assert!(timeouts[0] <= SLOW_START && timeouts[1] <= timeouts[0]);
+        assert!(timeouts[2] >= Duration::from_secs(191));
+        assert!(timeouts[2] <= STARTUP_LIMIT);
+    }
+
+    #[test]
+    fn timeout_identifies_the_hook_and_does_not_restart_the_budget() {
+        let mut replies = [
+            Err(RecvTimeoutError::Timeout),
+            Ok(Startup::Registering(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+            )),
+            Err(RecvTimeoutError::Timeout),
+        ]
+        .into_iter();
+        let err = wait_for_hooks(|_| replies.next().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out after 300s"), "{err}");
+        assert!(
+            err.contains("SetWinEventHook") && err.contains("0x800B"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn worker_exit_and_zero_hooks_have_distinct_startup_errors() {
+        let stopped = wait_for_hooks(|_| Err(RecvTimeoutError::Disconnected)).unwrap_err();
+        assert!(stopped.to_string().contains("thread exited"));
+        let failed = wait_for_hooks(|_| {
+            Ok(Startup::Finished {
+                thread_id: 42,
+                hook_count: 0,
+            })
+        })
+        .unwrap_err();
+        assert!(failed.to_string().contains("registrations failed"));
+    }
+
+    #[test]
+    fn late_worker_must_not_pump_after_the_constructor_gives_up() {
+        let (tx, rx) = sync_channel(0);
+        drop(rx);
+        assert!(!hand_off_hooks(&tx, 42, 9));
+    }
 
     #[test]
     fn reorder_accepts_desktop_client_but_not_accessibility_children() {
