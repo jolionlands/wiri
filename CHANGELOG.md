@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-27
+
 ### Windows installer
 
 - Releases now include per-user installers for x64 and ARM64 alongside the
@@ -1459,7 +1461,8 @@ Initial public release. See `docs/PROGRESS.md` for the full feature matrix.
 - A handful of anti-cheat shims dislike `WH_MOUSE_LL` — disable the mouse
   hook in those games
 
-[Unreleased]: https://github.com/jolionlands/wiri/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jolionlands/wiri/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/jolionlands/wiri/releases/tag/v0.3.1
 [0.3.0]: https://github.com/jolionlands/wiri/releases/tag/v0.3.0
 [0.2.0]: https://github.com/jolionlands/wiri/releases/tag/v0.2.0
 [0.1.2]: https://github.com/jolionlands/wiri/releases/tag/v0.1.2

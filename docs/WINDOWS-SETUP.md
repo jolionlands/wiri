@@ -52,7 +52,7 @@ Build the three release binaries for a single target, then package them:
 $env:CARGO_TARGET_DIR = 'C:\path\to\target'
 cargo build --release --target aarch64-pc-windows-msvc --bins -j2
 .\scripts\package-windows.ps1 -Bin "$env:CARGO_TARGET_DIR\aarch64-pc-windows-msvc\release" `
-  -Out .\.scratch\packages -Target aarch64-pc-windows-msvc -Version 0.3.0 `
+  -Out .\.scratch\packages -Target aarch64-pc-windows-msvc -Version 0.3.1 `
   -BuildCommit (git rev-parse HEAD) -Compiler 'C:\path\to\Inno Setup\ISCC.exe'
 ```
 
@@ -97,10 +97,10 @@ Install or switches the owner's desktop:
 The local packager names the installer `WiriSetup-<version>-<arch>-<commit>.exe`.
 Release downloads use `wiri-v<version>-<target>-setup.exe`. Double-click the
 installer for interactive setup. For an unattended installation, verify the
-file first. This example uses a local ARM64 build.
+file first. This example uses the ARM64 release.
 
 ```powershell
-& .\WiriSetup-0.3.0-arm64-<commit>.exe /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="C:\path\setup.log"
+& .\wiri-v0.3.1-aarch64-pc-windows-msvc-setup.exe /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="C:\path\setup.log"
 ```
 
 The same flags apply to repair; add `/REPAIR`. Use the Installed Apps removal
