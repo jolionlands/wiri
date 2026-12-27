@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Overview
+
+- A window that accepts a different width from its requested proportion now
+  keeps its actual column width in overview. Its preview no longer covers
+  the next column or leaves an extra gap. (#30)
+
 ### Keyboard remappers
 
 - Wiri fires a held shortcut once when a physical key-down and its injected
