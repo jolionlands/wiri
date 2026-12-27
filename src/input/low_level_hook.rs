@@ -615,9 +615,14 @@ fn decide_key_event(event: KeyEvent) -> KeyVerdict {
             .event(vk, pressed, keyboard.modifiers(), now, false);
         return KeyVerdict::consume_if(recent_consumed || captured);
     }
-    let mut decision = crate::input::keyboard::ENGINE
-        .lock()
-        .event_for_surface(vk, pressed, now, event.time, settings);
+    let mut decision = crate::input::keyboard::ENGINE.lock().hook_event(
+        vk,
+        pressed,
+        now,
+        event.time,
+        settings,
+        event.injected,
+    );
     let mods = crate::input::keyboard::ENGINE.lock().modifiers();
     let double_alt =
         DOUBLE_ALT
