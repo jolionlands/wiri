@@ -944,9 +944,8 @@ impl BackendHandle {
         self.mark_self_applied(hwnd);
         // What wiri asked for tells its own echo apart from an application that changes its
         // size class in the same moment (see `hooks::detect_size_class_change`).
-        let no_move_or_size = windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE.0
-            | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE.0;
-        if flags.0 & no_move_or_size == 0 {
+        let whole_frame = flags.0 & (SWP_NOMOVE | SWP_NOSIZE).0 == 0;
+        if whole_frame {
             hooks::note_own_frame(hwnd, rect);
         }
 
@@ -975,27 +974,30 @@ impl BackendHandle {
             request_redraw(hwnd_win);
             return Ok(());
         }
-        // Fallback 1: MoveWindow (works on some stubborn windows)
-        if crate::window::source_placement_bound(hwnd) {
-            anyhow::bail!("source window owns its placement");
-        }
-        let move_result = unsafe {
-            MoveWindow(
-                hwnd_win,
-                rect.loc.x,
-                rect.loc.y,
-                rect.size.w as i32,
-                rect.size.h as i32,
-                windows::Win32::Foundation::BOOL(1),
-            )
-        };
-        if move_result.is_ok() {
-            debug!(
-                "MoveWindow SUCCESS: hwnd={} rect=({},{}) {}x{}",
-                hwnd, rect.loc.x, rect.loc.y, rect.size.w, rect.size.h
-            );
-            request_redraw(hwnd_win);
-            return Ok(());
+        // MoveWindow always writes both position and size. Partial requests
+        // must keep their SWP_NOMOVE or SWP_NOSIZE flag on every attempt.
+        if whole_frame {
+            if crate::window::source_placement_bound(hwnd) {
+                anyhow::bail!("source window owns its placement");
+            }
+            let move_result = unsafe {
+                MoveWindow(
+                    hwnd_win,
+                    rect.loc.x,
+                    rect.loc.y,
+                    rect.size.w as i32,
+                    rect.size.h as i32,
+                    windows::Win32::Foundation::BOOL(1),
+                )
+            };
+            if move_result.is_ok() {
+                debug!(
+                    "MoveWindow SUCCESS: hwnd={} rect=({},{}) {}x{}",
+                    hwnd, rect.loc.x, rect.loc.y, rect.size.w, rect.size.h
+                );
+                request_redraw(hwnd_win);
+                return Ok(());
+            }
         }
         // Fallback 2: Try without SWP_ASYNCWINDOWPOS
         if crate::window::source_placement_bound(hwnd) {
@@ -2344,6 +2346,26 @@ fn expand_for_shadow_margin(hwnd: HWND, rect: Rect) -> Rect {
         // placing it uncompensated is better than guessing.
         None => rect,
     }
+}
+
+/// Read the current frame in the visible coordinates used by `set_window_position`.
+/// The window cache can contain either outer bounds from enumeration or visible
+/// bounds from a location event. Never add its invisible border a second time.
+pub(crate) fn visible_window_bounds(hwnd: isize) -> Option<Rect> {
+    let hwnd = HWND(hwnd as *mut std::ffi::c_void);
+    if !unsafe { IsWindow(hwnd).as_bool() } {
+        return None;
+    }
+    let frame = crate::window::get_window_bounds(hwnd)?;
+    let Some([left, top, right, bottom]) = measured_shadow_margins(hwnd) else {
+        return Some(frame);
+    };
+    Some(Rect::new(
+        frame.loc.x.saturating_add(left),
+        frame.loc.y.saturating_add(top),
+        frame.size.w.saturating_sub((left + right) as u32),
+        frame.size.h.saturating_sub((top + bottom) as u32),
+    ))
 }
 
 /// The invisible border of `hwnd` as `[left, top, right, bottom]`: cached, or measured now.

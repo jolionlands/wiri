@@ -211,7 +211,8 @@ Force a window into the tiling layout (un-floats it if floating).
 
 #### `window_move`
 
-Move a window to an absolute screen position.
+Move the visible frame to an absolute position in physical screen pixels.
+The request preserves the window's size, including after a window list refresh.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -223,13 +224,19 @@ Move a window to an absolute screen position.
 
 #### `window_resize`
 
-Resize a window to explicit pixel dimensions.
+Resize the visible frame in physical pixels while preserving its top-left
+position. The dimensions exclude invisible resize borders.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `window_hwnd` | `integer` | yes | Win32 HWND |
 | `width` | `integer (u32)` | yes | Width in pixels |
 | `height` | `integer (u32)` | yes | Height in pixels |
+
+For both requests, Wiri reads back the visible frame for the window list and
+the corresponding event. Windows can round coordinates, and the application
+can enforce size limits. If the window is still busy after a short wait, Wiri
+reports the queued target. The application may adjust that target later.
 
 ---
 
@@ -1217,7 +1224,7 @@ Emitted when the focused output (monitor) changes.
 
 ### `window_moved`
 
-Emitted when a tiled window is repositioned by the layout engine.
+Emitted after a successful `window_move` request or a detected window move.
 
 ```json
 {
@@ -1231,16 +1238,14 @@ Emitted when a tiled window is repositioned by the layout engine.
 | `window_hwnd` | `integer` | HWND of the moved window |
 | `x` | `i32` | New left edge in screen pixels |
 | `y` | `i32` | New top edge in screen pixels |
-| `width` | `u32` | New client width in physical pixels |
-| `height` | `u32` | New client height in physical pixels |
-
-**When:** a layout pass repositions a tiled window (scroll, column resize, workspace switch, etc.).
+| `width` | `u32` | Visible frame width in physical pixels |
+| `height` | `u32` | Visible frame height in physical pixels |
 
 ---
 
 ### `window_resized`
 
-Emitted when a tiled window's dimensions change.
+Emitted after a successful `window_resize` request or a detected size change.
 
 ```json
 {"type":"window_resized","data":{"window_hwnd":328756,"width":640,"height":1040}}
@@ -1251,8 +1256,6 @@ Emitted when a tiled window's dimensions change.
 | `window_hwnd` | `integer` | HWND |
 | `width` | `u32` | New width in physical pixels |
 | `height` | `u32` | New height in physical pixels |
-
-**When:** width or height differs from the previous layout pass for this window.
 
 ---
 

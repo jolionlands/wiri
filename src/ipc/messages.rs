@@ -886,9 +886,8 @@ pub enum IpcEvent {
     /// Fired when the focused output (monitor) changes — i.e. focus crossed a monitor boundary.
     #[serde(rename = "monitor_changed")]
     MonitorChanged { monitor_name: String },
-    /// Emitted when a tiled window is moved by the engine or externally.
-    /// `x`/`y` are the new top-left in screen pixels; `width`/`height` are
-    /// the new client dimensions in physical pixels.
+    /// A move request succeeded or a window move was detected. The rectangle
+    /// describes the visible frame in physical screen pixels.
     #[serde(rename = "window_moved")]
     WindowMoved {
         window_hwnd: isize,
@@ -897,8 +896,7 @@ pub enum IpcEvent {
         width: u32,
         height: u32,
     },
-    /// Emitted when a tiled window's size changes (width or height differs
-    /// from the previous layout pass).
+    /// A resize request succeeded or a window size change was detected.
     #[serde(rename = "window_resized")]
     WindowResized {
         window_hwnd: isize,

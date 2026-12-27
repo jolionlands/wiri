@@ -4,6 +4,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, error, info, warn};
+use windows::Win32::UI::WindowsAndMessaging::{SET_WINDOW_POS_FLAGS, SWP_NOMOVE, SWP_NOSIZE};
 
 use super::messages::{
     BindingInfo, FocusedWindowResponse, IpcEvent, IpcMessage, MonitorInfo, OverviewStateResponse,
@@ -1349,21 +1350,21 @@ impl IpcServer {
             }
             IpcMessage::WindowMove { window_hwnd, x, y } => {
                 info!("IPC: Move window {} to ({}, {})", window_hwnd, x, y);
-                let Some(current) = self.current_window_bounds(window_hwnd) else {
+                let Some(current) = crate::backend::visible_window_bounds(window_hwnd) else {
                     return serde_json::json!({
                         "success": false,
                         "error": format!("Invalid or unknown HWND: {}", window_hwnd)
                     });
                 };
                 let rect = Rect::new(x, y, current.size.w, current.size.h);
-                match self.apply_ipc_window_rect(window_hwnd, rect) {
-                    Ok(()) => {
+                match self.apply_ipc_window_rect(window_hwnd, current, rect, SWP_NOSIZE) {
+                    Ok(applied) => {
                         self.broadcast_event(IpcEvent::WindowMoved {
                             window_hwnd,
-                            x,
-                            y,
-                            width: rect.size.w,
-                            height: rect.size.h,
+                            x: applied.loc.x,
+                            y: applied.loc.y,
+                            width: applied.size.w,
+                            height: applied.size.h,
                         });
                         serde_json::json!({"success": true})
                     }
@@ -1382,19 +1383,19 @@ impl IpcServer {
                         "error": "width and height must be greater than zero"
                     });
                 }
-                let Some(current) = self.current_window_bounds(window_hwnd) else {
+                let Some(current) = crate::backend::visible_window_bounds(window_hwnd) else {
                     return serde_json::json!({
                         "success": false,
                         "error": format!("Invalid or unknown HWND: {}", window_hwnd)
                     });
                 };
                 let rect = Rect::new(current.loc.x, current.loc.y, width, height);
-                match self.apply_ipc_window_rect(window_hwnd, rect) {
-                    Ok(()) => {
+                match self.apply_ipc_window_rect(window_hwnd, current, rect, SWP_NOMOVE) {
+                    Ok(applied) => {
                         self.broadcast_event(IpcEvent::WindowResized {
                             window_hwnd,
-                            width,
-                            height,
+                            width: applied.size.w,
+                            height: applied.size.h,
                         });
                         serde_json::json!({"success": true})
                     }
@@ -2331,33 +2332,22 @@ impl IpcServer {
         }
     }
 
-    fn current_window_bounds(&self, hwnd: isize) -> Option<Rect> {
-        if let Some(backend) = &self.backend {
-            if let Some(info) = backend.get_window(hwnd) {
-                return Some(info.bounds);
-            }
-        }
-
-        let window_id = WindowId::new(hwnd);
-        if let Some(engine) = &self.engine {
-            if let Some(info) = engine.read().tiled_windows().get(&window_id) {
-                return Some(info.bounds);
-            }
-        }
-
-        hwnd_bounds(hwnd)
-    }
-
-    fn apply_ipc_window_rect(&self, hwnd: isize, rect: Rect) -> std::result::Result<(), String> {
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER};
-
+    fn apply_ipc_window_rect(
+        &self,
+        hwnd: isize,
+        before: Rect,
+        rect: Rect,
+        preserve: SET_WINDOW_POS_FLAGS,
+    ) -> std::result::Result<Rect, String> {
         let Some(backend) = &self.backend else {
             return Err("backend not initialized".to_string());
         };
 
         backend
-            .set_window_position(hwnd, rect, SWP_NOZORDER | SWP_NOACTIVATE)
+            .set_window_position(hwnd, rect, crate::backend::default_flags() | preserve)
             .map_err(|e| format!("SetWindowPos failed for {}: {}", hwnd, e))?;
+
+        let rect = placed_window_bounds(hwnd, before, rect)?;
 
         if let Some(mut info) = backend.get_window(hwnd) {
             info.bounds = rect;
@@ -2369,7 +2359,7 @@ impl IpcServer {
                 .update_window_bounds(WindowId::new(hwnd), rect);
         }
 
-        Ok(())
+        Ok(rect)
     }
 }
 
@@ -2379,26 +2369,34 @@ impl Default for IpcServer {
     }
 }
 
-fn hwnd_bounds(hwnd: isize) -> Option<Rect> {
-    use windows::Win32::Foundation::{HWND, RECT as WinRect};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow};
+/// SetWindowPos may queue work on another UI thread. Only the IPC worker
+/// waits here, without the engine lock. Allow roughly two frames for the
+/// actual placement, including DPI rounding and application size limits.
+fn placed_window_bounds(hwnd: isize, before: Rect, requested: Rect) -> Result<Rect, String> {
+    use std::time::{Duration, Instant};
 
-    let hwnd = HWND(hwnd as *mut std::ffi::c_void);
-    if !unsafe { IsWindow(hwnd).as_bool() } {
-        return None;
+    let observe = || {
+        crate::backend::visible_window_bounds(hwnd)
+            .ok_or_else(|| format!("Window {hwnd} disappeared during placement"))
+    };
+    let start = Instant::now();
+    loop {
+        let actual = observe()?;
+        if actual == requested || actual != before {
+            return Ok(actual);
+        }
+        if start.elapsed() >= Duration::from_millis(32) {
+            // The app may have clamped back to the original frame. If it is
+            // still busy, keep the queued target instead of reporting a stale
+            // pre-request frame as the result.
+            return if super::instance::window_answers(hwnd, 8) {
+                observe()
+            } else {
+                Ok(requested)
+            };
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
-
-    let mut rect = WinRect::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        return None;
-    }
-
-    Some(Rect::new(
-        rect.left,
-        rect.top,
-        (rect.right - rect.left).max(0) as u32,
-        (rect.bottom - rect.top).max(0) as u32,
-    ))
 }
 
 /// Build the per-window reply used by both `GetState` and `WindowList`.
@@ -2600,6 +2598,9 @@ mod by_id_focus_tests;
 
 #[cfg(test)]
 mod focus_converge_tests;
+
+#[cfg(test)]
+mod window_geometry_tests;
 
 #[cfg(test)]
 mod window_target_tests {
