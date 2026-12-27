@@ -50,7 +50,12 @@ Screenshots come from the live desktop test harness on a 1366×768 display.
 
 ## Quick start
 
-**Download:** grab the zip for your machine from the [latest release](https://github.com/jolionlands/wiri/releases/latest) (`x86_64` for most PCs, `aarch64` for Windows on ARM), unzip it and run `wiri.exe`. Each zip has a `.sha256` file to check it against. The binaries are not code-signed yet, so SmartScreen may ask before the first start.
+Choose `x86_64` for most PCs or `aarch64` for Windows on ARM on the [releases page](https://github.com/jolionlands/wiri/releases/latest).
+
+- **Install for your account** with the file ending in `-setup.exe`. It adds **Wiri** and **Wiri Settings** to Start. You decide when to launch Wiri or enable startup. See [Windows setup](docs/WINDOWS-SETUP.md) for installation, repair and removal.
+- **Run portably** by extracting the ZIP and starting `wiri.exe`. Keep all three executables together.
+
+Both downloads have a matching `.sha256` file. The builds are unsigned, so SmartScreen may ask before the first start.
 
 **Build from source:** you need [Rust](https://rustup.rs) and Git. In PowerShell:
 
@@ -61,7 +66,7 @@ cargo build --release
 .\target\release\wiri.exe
 ```
 
-The build produces `wiri.exe` (the window manager), `wiri-ctl.exe` (the command-line client), and `wiri-settings.exe` (native configuration). Open Settings to configure Wiri before starting window management. This branch also builds a per-user Windows installer with Start Menu shortcuts, repair and removal: see [Windows setup](docs/WINDOWS-SETUP.md). Public v0.1.0 downloads contain the earlier two-binary portable release; the setup/settings build has not been published there.
+The build produces `wiri.exe` (the window manager), `wiri-ctl.exe` (the command-line client), and `wiri-settings.exe` (native configuration). Open Settings to configure Wiri before starting window management. To build the per-user installer, follow [Windows setup](docs/WINDOWS-SETUP.md).
 
 Click the tray icon to open Settings. Right-click it to **Reload config**, **Restart Wiri**, or **Quit Wiri**.
 Restart reopens the active config and restores the workspace layout without launching startup apps again.

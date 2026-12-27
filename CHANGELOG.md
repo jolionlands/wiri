@@ -5,6 +5,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Windows installer
+
+- Releases now include per-user installers for x64 and ARM64 alongside the
+  portable ZIPs. The installer adds **Wiri** and **Wiri Settings** to Start
+  and leaves automatic startup off on a fresh install. Each unsigned download
+  has a SHA-256 checksum. See [Windows setup](docs/WINDOWS-SETUP.md). (#30)
+
 ### Overview
 
 - Add `clip-to-workspace` inside `overview` to crop previews and their click
