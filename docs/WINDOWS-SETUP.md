@@ -1,5 +1,10 @@
 # Windows setup
 
+Download the file ending in `-setup.exe` from [Wiri releases](https://github.com/jolionlands/wiri/releases).
+Choose `x86_64` for x64 or `aarch64` for Windows on ARM. The installer and
+portable ZIP are unsigned. Compare the SHA-256 of your download with its
+matching `.sha256` file or the release's `SHA256SUMS` before running it.
+
 Wiri installs for the current user at `%LOCALAPPDATA%\Programs\Wiri`. Open
 **Wiri Settings** from Start to configure it. Open **Wiri** only when you want
 to start window management. Setup and repair do not start the daemon or enable
@@ -53,9 +58,9 @@ cargo build --release --target aarch64-pc-windows-msvc --bins -j2
 
 Use `x86_64-pc-windows-msvc` for x64. Every component's PE architecture is checked.
 The output includes the actual installer, SHA-256 and a JSON component inventory
-with source commit, product version and target. These are unsigned local builds;
-no public release or publisher signature is claimed. Official release downloads:
-[Wiri releases](https://github.com/jolionlands/wiri/releases).
+with source commit, product version and target. A local build stays unsigned.
+The release workflow uses the same packager and tests the installed files,
+Start Menu links and uninstall on each native Windows runner.
 
 Obtain Inno Setup only from its [official downloads](https://jrsoftware.org/isdl.php).
 Verify a valid Authenticode signature with publisher **Pyrsys B.V.** using the
@@ -89,8 +94,10 @@ Install or switches the owner's desktop:
 .\scripts\ci\test-windows-setup-preview.ps1 -SetupPath '<fixture setup exe>' -FixtureRoot '<its marked fixture root>'
 ```
 
-An interactive final installation uses `WiriSetup-<version>-<arch>-<commit>.exe`.
-For an already reviewed unattended installation:
+The local packager names the installer `WiriSetup-<version>-<arch>-<commit>.exe`.
+Release downloads use `wiri-v<version>-<target>-setup.exe`. Double-click the
+installer for interactive setup. For an unattended installation, verify the
+file first. This example uses a local ARM64 build.
 
 ```powershell
 & .\WiriSetup-0.3.0-arm64-<commit>.exe /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="C:\path\setup.log"

@@ -59,6 +59,7 @@ $files = [ordered]@{
     'wiri-ctl.exe' = (Join-Path $Bin 'wiri-ctl.exe')
     'wiri-settings.exe' = (Join-Path $Bin 'wiri-settings.exe')
     'README.md' = (Join-Path $repo 'README.md')
+    'LICENSE' = (Join-Path $repo 'LICENSE')
     'examples\default_config.kdl' = (Join-Path $repo 'resources\default_config.kdl')
     'WINDOWS-SETUP.md' = (Join-Path $repo 'docs\WINDOWS-SETUP.md')
 }
@@ -86,7 +87,7 @@ try {
         $inventory += [ordered]@{ name = $name; bytes = (Get-Item -LiteralPath $destination).Length; sha256 = $hash }
         $ini += "$name=$hash"
     }
-    $manifest = [ordered]@{ schema = 1; product = 'Wiri'; version = $Version; build_commit = $BuildCommit; target = $Target; fixture = $fixture; files = $inventory; source = 'https://github.com/jolionlands/wiri'; signing = 'unsigned local build' }
+    $manifest = [ordered]@{ schema = 1; product = 'Wiri'; version = $Version; build_commit = $BuildCommit; target = $Target; fixture = $fixture; files = $inventory; source = 'https://github.com/jolionlands/wiri'; signing = 'unsigned' }
     $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText((Join-Path $stage 'package.ini'), (($ini -join "`r`n") + "`r`n"), $utf8)
     [IO.File]::WriteAllText((Join-Path $stage 'package.json'), (($manifest | ConvertTo-Json -Depth 6) + "`n"), $utf8)

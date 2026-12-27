@@ -1,6 +1,18 @@
 name: Release
 
 on:
+  # Rehearse both native packages on changes to release inputs. PRs only
+  # build and test on disposable runners, with no access to the draft job.
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'Cargo.toml'
+      - 'packaging/windows/**'
+      - 'scripts/package-windows.ps1'
+      - 'scripts/ci/*release*.ps1'
+      - 'scripts/ci/get-inno-setup.ps1'
+      - 'scripts/ci/test-native-setup.ps1'
+      - 'scripts/ci/test-windows-setup.ps1'
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -44,6 +56,11 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -eq 'pull_request') {
+              "tag=vci-$env:GITHUB_RUN_ID" >> $env:GITHUB_OUTPUT
+              "sha=$env:EVENT_SHA" >> $env:GITHUB_OUTPUT
+              return
+          }
           $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:PUSH_TAG }
           # Keep this policy in sync with package-release.ps1. No checkout of unvalidated input.
           if ($tag -cnotmatch '\Av[A-Za-z0-9._+-]{0,127}\z' -or
@@ -98,15 +115,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', needs.resolve.outputs.tag) }}
           persist-credentials: false
 
       - name: Verify checked-out tag object and commit
         run: |
-          $tagSha = git rev-parse --verify "refs/tags/$env:RELEASE_TAG"
-          if ($LASTEXITCODE -ne 0 -or $tagSha -cne $env:RELEASE_TAG_SHA) { throw 'Tag object changed before checkout' }
+          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
+              $tagSha = git rev-parse --verify "refs/tags/$env:RELEASE_TAG"
+              if ($LASTEXITCODE -ne 0 -or $tagSha -cne $env:RELEASE_TAG_SHA) { throw 'Tag object changed before checkout' }
+          }
           $sha = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $sha -cne $env:RELEASE_SHA) { throw 'Tag commit changed before checkout' }
+          if ($LASTEXITCODE -ne 0 -or $sha -cne $env:RELEASE_SHA) { throw 'Release commit changed before checkout' }
+
+      - name: Remove builder paths from release binaries
+        run: |
+          $flags = @($env:RUSTFLAGS, '-C link-arg=/PDBALTPATH:%_PDB%')
+          foreach ($prefix in $env:USERPROFILE, $env:GITHUB_WORKSPACE) {
+              $flags += "--remap-path-prefix=$prefix=/build"
+              $flags += "--remap-path-prefix=$($prefix.Replace('\','/'))=/build"
+          }
+          "RUSTFLAGS=$($flags -join ' ')" >> $env:GITHUB_ENV
 
       - name: Install native Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -144,25 +172,45 @@ jobs:
       - name: Native release tests
         run: cargo test --release -j 2 --locked
 
-      - name: Build both release binaries (warnings denied)
+      - name: Build all three release binaries (warnings denied)
         run: cargo build --release -j 2 --locked
 
-      - name: Package native release
+      - name: Package and verify the native ZIP and per-user installer
+        env:
+          WIRI_SETUP_RUNNER: ${{ runner.environment }}
         run: |
-          ./scripts/ci/package-release.ps1 -Bin target/release -Out .scratch/release -Tag $env:RELEASE_TAG -Target $env:RELEASE_TARGET
+          $compiler = ./scripts/ci/get-inno-setup.ps1 -Out (Join-Path $env:RUNNER_TEMP ("inno-" + [guid]::NewGuid()))
+          $options = @{
+              Bin = 'target/release'
+              Out = '.scratch/release'
+              Tag = $env:RELEASE_TAG
+              Target = $env:RELEASE_TARGET
+              BuildCommit = $env:RELEASE_SHA
+              Compiler = $compiler
+          }
+          $package = ./scripts/ci/package-native-release.ps1 @options
+          ./scripts/ci/test-native-setup.ps1 -Setup $package.Setup -Zip $package.Zip -Manifest $package.Manifest
+          # The existing migration fixture installs its synthetic ARM64 package.
+          if ($env:RELEASE_TARGET -ceq 'aarch64-pc-windows-msvc') {
+              $result = ./scripts/ci/test-windows-setup.ps1 -Compiler $compiler
+              if (!$result.passed -or $result.production_registration_mutations) { throw 'Setup fixture failed.' }
+              Write-Output "Verified $($result.scenarios.Count) isolated Windows setup scenarios."
+          }
 
       - name: Upload release package
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: |
-            .scratch/release/*.zip
-            .scratch/release/*.zip.sha256
+            .scratch/release/wiri-*.zip
+            .scratch/release/wiri-*-setup.exe
           include-hidden-files: true
           if-no-files-found: error
           overwrite: true
 
   publish:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     name: Attach packages to a draft release
     needs: [resolve, build]
     runs-on: windows-latest
@@ -186,21 +234,23 @@ jobs:
           merge-multiple: true
           path: .scratch/release
 
-      - name: Recompute all checksums from downloaded ZIP bytes
+      - name: Check the exact asset set and hash the downloaded bytes
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:GITHUB_WORKSPACE '.scratch/release'
           $targets = @('aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc')
-          $names = @($targets | ForEach-Object { "wiri-$env:RELEASE_TAG-$_.zip" })
-          $downloaded = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.zip' | ForEach-Object { $_.Name })
-          if (@(Compare-Object -CaseSensitive $names $downloaded).Count -ne 0) { throw 'Unexpected or missing release ZIPs' }
+          $names = @($targets | ForEach-Object {
+              "wiri-$env:RELEASE_TAG-$_.zip"
+              "wiri-$env:RELEASE_TAG-$($_)-setup.exe"
+          })
+          $downloaded = @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Name })
+          if (@(Compare-Object -CaseSensitive $names $downloaded).Count -ne 0) { throw 'Unexpected or missing release payloads' }
           $lines = foreach ($name in $names) {
-              $zip = Join-Path $dir $name
-              if ((Get-Item -LiteralPath $zip).Length -eq 0) { throw "Empty release ZIP: $name" }
-              $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+              $file = Join-Path $dir $name
+              if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Empty release payload: $name" }
+              $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
               $line = "$hash  $name"
-              # Do not trust incoming sidecars; replace them with hashes of downloaded bytes.
-              [IO.File]::WriteAllText("$zip.sha256", "$line`n", [Text.UTF8Encoding]::new($false))
+              [IO.File]::WriteAllText("$file.sha256", "$line`n", [Text.UTF8Encoding]::new($false))
               $line
           }
           [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
@@ -252,9 +302,11 @@ jobs:
           if ($null -eq $release) { throw 'Draft disappeared before upload' }
           $dir = Join-Path $env:GITHUB_WORKSPACE '.scratch/release'
           $assets = @('aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc') | ForEach-Object {
-              $zip = Join-Path $dir "wiri-$env:RELEASE_TAG-$_.zip"
-              $zip
-              "$zip.sha256"
+              $base = Join-Path $dir "wiri-$env:RELEASE_TAG-$_"
+              "$base.zip"
+              "$base.zip.sha256"
+              "$base-setup.exe"
+              "$base-setup.exe.sha256"
           }
           $assets += Join-Path $dir 'SHA256SUMS'
           Assert-TagUnchanged

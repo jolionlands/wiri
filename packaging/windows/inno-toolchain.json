@@ -6,6 +6,7 @@
   "official_verification_instructions": "https://jrsoftware.org/isdl-verify.php",
   "official_asset": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
   "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0",
+  "compiler_sha256": "e0f9f1dc32032650c6629f6dee41eb6d20ba140e4e3c07c25d8a24f9ba781644",
   "verified_utc": "2026-11-12T02:18:11.7704103Z",
   "authenticode_status": "Valid",
   "publisher": "CN=Pyrsys B.V., O=Pyrsys B.V., S=Noord-Holland, C=NL",

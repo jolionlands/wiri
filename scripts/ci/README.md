@@ -123,20 +123,33 @@ Do not run the full desktop harness on a shared build host just to validate CI.
   A manual input cannot select a branch. Tags must include these CI helpers.
 - **build**: native x64 and ARM64 jobs verify the runner architecture and Rust host,
   use separate Cargo caches and identical warning-denying flags, check all targets,
-  run native release tests, and build both release EXEs. Packaging fixture tests
+  run native release tests, and build all three release EXEs. Packaging fixture tests
   run without executing their synthetic PE files. `package-release.ps1` verifies
   each real EXE's PE machine type, then puts
-  `wiri.exe`, `wiri-ctl.exe`, `default_config.kdl`, `README.md` and `LICENSE` (when
+  `wiri.exe`, `wiri-ctl.exe`, `wiri-settings.exe`, `default_config.kdl`, `README.md` and `LICENSE` (when
   present) at the ZIP root. Fixed entry ordering/timestamps make repeated packaging
   of the same bytes reproducible under the same runtime; Rust builds are not promised
   to be reproducible.
-- **publish**: downloads both packages, recomputes SHA-256 from the downloaded
-  bytes, and attaches `wiri-<tag>-<target>.zip`, each `.zip.sha256` sidecar and a
-  combined `SHA256SUMS` to a **draft** release. Only this job has `contents: write`;
-  it checks the tag has not moved and refuses to change a published release.
+  The same files feed the per-user installer. Packaging checks the embedded
+  commit and version in each EXE and scans for builder paths, including UTF-16.
+  The portable Inno Setup compiler
+  and its download must match the hashes and signer pinned in
+  `packaging/windows/inno-toolchain.json`. On a disposable hosted runner,
+  `test-native-setup.ps1` installs the actual package, compares its contents with
+  the ZIP, checks both Start Menu links and startup state, verifies removal
+  and records the two tested SHA-256 digests in the job log.
+  The ARM64 job also runs the isolated `test-windows-setup.ps1` scenarios for
+  migration, repair, upgrades, conflicting files and preserving user data.
+- **publish** recomputes SHA-256 for both ZIPs and both installers from the
+  downloaded bytes and attaches `wiri-<tag>-<target>.zip`,
+  `wiri-<tag>-<target>-setup.exe`, all four `.sha256` files and a combined
+  `SHA256SUMS` to a **draft** release. Only this job has `contents: write`.
+  It checks that the tag has not moved and refuses to change a published release.
   Reruns replace only these named draft assets; uploads for one tag are serialized.
 
-The release workflow never publishes automatically.
+The release workflow never publishes automatically. Pull requests that change
+packaging inputs rehearse the native builds against the PR merge commit using
+a synthetic tag name. The upload step and draft job are disabled on PRs.
 
 Cutting a release:
 
@@ -146,7 +159,8 @@ Cutting a release:
    compare links at the end of the changelog.
 2. After it is merged, tag the merge commit: `git tag -a vX.Y.Z -m "Wiri X.Y.Z"`
    and `git push origin vX.Y.Z`. The tag push starts this workflow.
-3. Check the draft's ZIPs (both architectures) and `SHA256SUMS`, then publish it:
+3. Check both architectures' installers, ZIP contents, individual checksums and
+   `SHA256SUMS` against the hashes from the native jobs, then publish the draft with
    `gh release edit vX.Y.Z --draft=false`.
 
 Packaging validation uses only local fixtures (no Rust build or executable
@@ -167,4 +181,5 @@ Only GitHub can validate runner allocation, native ARM execution, cache hits,
 artifact transfers, release-token permissions and actual hosted GUI gates. After
 pushing, inspect both native jobs, the live summary/skip notes and screenshots,
 and a disposable draft release from both a `v*` tag and manual dispatch. Do not
-publish it until ZIP contents/architectures and SHA256SUMS have been checked.
+publish it until the ZIPs, installer results, architectures and SHA256SUMS have
+been checked.
