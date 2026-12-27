@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Keyboard remappers
+
+- Wiri fires a held shortcut once when a physical key-down and its injected
+  copy arrive together. Injected shortcuts still work on their own. (#30)
+
 ### Crash reports
 
 - Wiri now logs a slow window event registration after two seconds and allows

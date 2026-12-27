@@ -119,6 +119,19 @@ Two tools help isolate "didn't fire" issues:
    `HOTKEY id=` when Windows delivers it through the fallback. Both appear
    in `%LOCALAPPDATA%\wiri\wiri.log`.
 
+### A remapped shortcut fires twice
+
+Wiri accepts shortcuts from remappers such as kanata. If the hook sees a
+physical and an injected copy of the same held shortcut within 5 ms, it
+consumes both and dispatches one action. Releasing and pressing again still
+counts as a new press. Repeats from one source keep the binding's normal
+repeat and cooldown settings.
+
+If an action still runs twice, compare the two dispatch lines described above.
+Include their timestamps, whether the remapper started first, and just the
+affected mapping and bind in a report. Redact private paths, window titles and
+command arguments. There is no need to share the full log or config.
+
 ### Hotkeys don't fire on ARM64
 
 Check the startup log for `FAIL hotkey` and error 1409. It means Windows

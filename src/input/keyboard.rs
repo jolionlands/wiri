@@ -124,12 +124,57 @@ pub fn system_critical(mods: u32, vk: u32) -> bool {
     matches!((mods, vk), (8, 0x4C | 0x44) | (12, 0x53))
 }
 
+/// A remapper can deliver both copies of the same down before either up.
+/// Only a currently captured shortcut can have a mirror. Never debounce
+/// separate taps, same-source typematic input or unrelated shortcuts.
+const MIRROR_WINDOW: Duration = Duration::from_millis(5);
+
+#[derive(Clone, Copy)]
+struct ShortcutDown {
+    injected: bool,
+    mods: u32,
+    received: Instant,
+    event_ms: u32,
+}
+
+impl ShortcutDown {
+    fn mirrors(self, first: Self) -> bool {
+        // A busy hook can receive older, distinct events back to back. Check
+        // the coarser Windows timestamps too, allowing a tick and wraparound.
+        self.injected != first.injected
+            && self.mods == first.mods
+            && self.received.saturating_duration_since(first.received) <= MIRROR_WINDOW
+            && (self.event_ms.wrapping_sub(first.event_ms) as i32).unsigned_abs() <= 16
+    }
+}
+
+struct Captured {
+    key: Option<(u32, u32)>,
+    binding: Binding,
+    last_down: Option<ShortcutDown>,
+    mirrored: bool,
+}
+
+impl Captured {
+    fn new(key: Option<(u32, u32)>, binding: Binding) -> Self {
+        Self {
+            key,
+            binding,
+            last_down: None,
+            mirrored: false,
+        }
+    }
+}
+
 pub struct KeyboardEngine {
     bindings: HashMap<(u32, u32), Binding>,
     down: [bool; 256],
     // Snapshot on the first down: release binds don't depend on modifiers still held.
     // Overview bindings have no configuration key.
-    captured: HashMap<u32, (Option<(u32, u32)>, Binding)>,
+    captured: HashMap<u32, Captured>,
+    // The first up retires the capture even if the remapper only sends one.
+    // Consume its counterpart if it arrives before the next down.
+    mirrored_up: [Option<bool>; 256],
     inhibited: bool,
     overview_open: bool,
     /// niri's Latin-key fallback, consulted only when the observed key names no bind.
@@ -146,6 +191,7 @@ impl Default for KeyboardEngine {
             bindings: HashMap::new(),
             down: [false; 256],
             captured: HashMap::new(),
+            mirrored_up: [None; 256],
             inhibited: false,
             overview_open: false,
             latin: None,
@@ -296,6 +342,7 @@ impl KeyboardEngine {
             return false;
         };
         *slot = pressed;
+        self.mirrored_up[vk as usize] = None;
         if pressed {
             self.captured.contains_key(&vk)
         } else {
@@ -326,14 +373,60 @@ impl KeyboardEngine {
         event_ms: u32,
         settings: bool,
     ) -> Decision {
+        self.hook_event(vk, pressed, now, event_ms, settings, false)
+    }
+
+    pub(crate) fn hook_event(
+        &mut self,
+        vk: u32,
+        pressed: bool,
+        now: Instant,
+        event_ms: u32,
+        settings: bool,
+        injected: bool,
+    ) -> Decision {
         if settings {
-            Decision {
+            return Decision {
                 consume: self.modal_event(vk, pressed),
                 ..Decision::default()
-            }
-        } else {
-            self.event_at(vk, pressed, now, event_ms)
+            };
         }
+        let Some(extra_up) = self.mirrored_up.get_mut(vk as usize) else {
+            return Decision::default();
+        };
+        let consume_up = extra_up.take() == Some(injected) && !pressed;
+        if !pressed {
+            if self.captured.get(&vk).is_some_and(|c| c.mirrored) {
+                *extra_up = Some(!injected);
+            }
+            let mut result = self.event_at(vk, false, now, event_ms);
+            result.consume |= consume_up;
+            return result;
+        }
+        let down = ShortcutDown {
+            injected,
+            mods: self.modifiers(),
+            received: now,
+            event_ms,
+        };
+        if let Some(held) = self.captured.get_mut(&vk) {
+            if held
+                .last_down
+                .take()
+                .is_some_and(|first| down.mirrors(first))
+            {
+                held.mirrored = true;
+                return Decision {
+                    consume: true,
+                    ..Decision::default()
+                };
+            }
+        }
+        let decision = self.event_at(vk, true, now, event_ms);
+        if let Some(held) = self.captured.get_mut(&vk) {
+            held.last_down = Some(down);
+        }
+        decision
     }
 
     pub fn fallback_for_surface(
@@ -360,7 +453,12 @@ impl KeyboardEngine {
             return Decision::default();
         }
         if !pressed {
-            if let Some((key, mut b)) = self.captured.remove(&vk) {
+            if let Some(Captured {
+                key,
+                binding: mut b,
+                ..
+            }) = self.captured.remove(&vk)
+            {
                 let action = if b.options.release
                     && (!self.inhibited
                         || !b.options.allow_inhibiting
@@ -382,7 +480,10 @@ impl KeyboardEngine {
             }
             return Decision::default();
         }
-        if let Some((key, b)) = self.captured.get_mut(&vk) {
+        if let Some(Captured {
+            key, binding: b, ..
+        }) = self.captured.get_mut(&vk)
+        {
             let action = if !b.options.release
                 && (key.is_some() || self.overview_open)
                 && (!self.inhibited
@@ -425,7 +526,7 @@ impl KeyboardEngine {
                     action: action.clone(),
                     last_fire: Some(now),
                 };
-                self.captured.insert(vk, (None, binding));
+                self.captured.insert(vk, Captured::new(None, binding));
                 return Decision {
                     consume: true,
                     action: Some(action),
@@ -447,7 +548,8 @@ impl KeyboardEngine {
         } else {
             b.fire(false, now)
         };
-        self.captured.insert(vk, (Some(key), b.clone()));
+        self.captured
+            .insert(vk, Captured::new(Some(key), b.clone()));
         Decision {
             consume: true,
             action,
@@ -488,6 +590,123 @@ mod tests {
         );
         e
     }
+
+    #[test]
+    fn a_physical_and_injected_copy_of_one_held_bind_fire_once_in_either_order() {
+        const LEFT: u32 = 0x25;
+        for injected in [false, true] {
+            for gap in [Duration::from_micros(200), Duration::from_millis(4)] {
+                let mut e = KeyboardEngine::default();
+                e.configure(&[(8, LEFT, Action::FocusColumnLeft)], &HashMap::new());
+                let t = Instant::now();
+                e.event(0x5B, true, t);
+                let first = e.hook_event(LEFT, true, t, 10, false, injected);
+                assert_eq!(first.action, Some(Action::FocusColumnLeft));
+                let copy = e.hook_event(LEFT, true, t + gap, 14, false, !injected);
+                assert!(first.consume && copy.consume && copy.action.is_none());
+                assert!(!copy.mask_menu);
+                for source in [!injected, injected] {
+                    let up = e.hook_event(LEFT, false, t + gap, 20, false, source);
+                    assert!(up.consume && up.action.is_none());
+                }
+                assert!(!e.is_down(LEFT));
+                assert!(
+                    !e.hook_event(LEFT, false, t + gap, 21, false, injected)
+                        .consume
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn injected_only_repeats_quick_taps_and_later_source_changes_still_fire() {
+        let mut e = engine(BindOptions::default());
+        let t = Instant::now();
+        e.event(0x5B, true, t);
+        for (ms, pressed, injected) in [
+            (0, true, true),
+            (1, true, true),
+            (2, false, true),
+            (3, true, false),
+            (4, true, false),
+            (35, true, true),
+        ] {
+            let d = e.hook_event(
+                0x54,
+                pressed,
+                t + Duration::from_millis(ms),
+                ms as u32,
+                false,
+                injected,
+            );
+            assert!(d.consume);
+            assert_eq!(d.action, pressed.then_some(Action::Refresh));
+        }
+    }
+
+    #[test]
+    fn one_up_is_enough_for_a_mirrored_release_bind_and_the_next_press() {
+        let mut e = engine(BindOptions {
+            release: true,
+            ..Default::default()
+        });
+        let t = Instant::now();
+        e.event(0x5B, true, t);
+        for source in [false, true] {
+            assert!(e
+                .hook_event(0x54, true, t, 8, false, source)
+                .action
+                .is_none());
+        }
+        assert_eq!(
+            e.hook_event(0x54, false, t, 8, false, false).action,
+            Some(Action::Refresh)
+        );
+        assert!(!e.is_down(0x54));
+        assert!(e.hook_event(0x54, true, t, 9, false, true).consume);
+        assert_eq!(
+            e.hook_event(0x54, false, t, 9, false, true).action,
+            Some(Action::Refresh)
+        );
+    }
+
+    #[test]
+    fn a_backlog_or_a_modifier_change_cannot_pair_unrelated_downs() {
+        let t = Instant::now();
+        let mut e = engine(BindOptions::default());
+        e.event(0x5B, true, t);
+        assert!(e.hook_event(0x54, true, t, 1, false, true).action.is_some());
+        assert!(e
+            .hook_event(0x54, true, t, 65, false, false)
+            .action
+            .is_some());
+        e.event(0x10, true, t);
+        assert!(e
+            .hook_event(0x54, true, t, 66, false, true)
+            .action
+            .is_some());
+        e.event(0x54, false, t);
+        e.event(0x10, false, t);
+        assert!(e
+            .hook_event(0x54, true, t, u32::MAX, false, false)
+            .action
+            .is_some());
+        assert!(e.hook_event(0x54, true, t, 0, false, true).action.is_none());
+    }
+
+    #[test]
+    fn mirrored_unbound_keys_and_settings_input_pass_through() {
+        let mut e = engine(BindOptions::default());
+        let t = Instant::now();
+        e.event(0x5B, true, t);
+        for (key, settings) in [(0x55, false), (0x54, true)] {
+            for (down, injected) in [(true, false), (true, true), (false, false), (false, true)] {
+                let d = e.hook_event(key, down, t, 10, settings, injected);
+                assert!(!d.consume && d.action.is_none());
+            }
+        }
+    }
+
     #[test]
     fn fallback_registration_preserves_repeat_false_without_keyboard_hook_samples() {
         use super::super::{MOD_ALT, MOD_SHIFT};
