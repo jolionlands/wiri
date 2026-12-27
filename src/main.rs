@@ -12,7 +12,7 @@
 
 mod restart;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -126,7 +126,10 @@ fn offline_command(args: &Args) -> Option<bool> {
 fn main() -> Result<()> {
     // A bounded runtime (see `wiri::runtime`): `#[tokio::main]` would start one worker per
     // logical CPU and an unbounded blocking pool.
-    wiri::runtime::build()?.block_on(run())
+    // A GUI launch has no stderr. Preserve the full cause chain in wiri.log.
+    wiri::runtime::build()?
+        .block_on(run())
+        .inspect_err(|err| error!("Wiri stopped: {err:#}"))
 }
 
 async fn run() -> Result<()> {
@@ -196,7 +199,7 @@ async fn run() -> Result<()> {
 
     // A tray replacement must not run the single-instance probe, restore
     // windows or install hooks until its predecessor is completely gone.
-    let resume = restart::receive().inspect_err(|e| error!("Restart failed: {e:#}"))?;
+    let resume = restart::receive().context("Restart failed")?;
 
     info!("╔══════════════════════════════════════════╗");
     info!("║ wiri - Scrollable Tiling WM              ║");
@@ -400,7 +403,7 @@ async fn run() -> Result<()> {
     // Lane D: only explicit, different output settings can call a display setter.
     wiri::backend::outputs::apply(&config);
     // Initialize backend after output configuration so its first snapshot is current.
-    let mut backend = Backend::new()?;
+    let mut backend = Backend::new().context("Could not initialize the window backend")?;
     info!("Backend initialized");
 
     // Show monitors
@@ -497,14 +500,15 @@ async fn run() -> Result<()> {
     // HotkeyManager is no longer needed — message_loop handles registration
 
     // Start message loop with hotkey handling
-    let message_loop = MessageLoop::new()?;
+    let message_loop = MessageLoop::new().context("Could not create the hotkey message loop")?;
     let (hotkey_quit_tx, mut hotkey_quit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     message_loop.set_quit_sender(hotkey_quit_tx);
     message_loop.start_hotkey_loop(engine.clone(), backend.handle());
     info!("Hotkeys registered and message loop started");
 
     // Start low-level mouse hook for interactive move/resize
-    start_mouse_hook(engine.clone(), backend.handle()).map_err(|e| anyhow::anyhow!("{}", e))?;
+    start_mouse_hook(engine.clone(), backend.handle())
+        .map_err(|e| anyhow::anyhow!("Could not start the mouse hook: {e}"))?;
     info!("Mouse hook installed");
 
     // Tile existing windows

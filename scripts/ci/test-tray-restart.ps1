@@ -89,6 +89,17 @@ function Read-Layout {
 }
 
 try {
+    # A GUI process has no stderr. Fail before desktop ownership and verify
+    # the top-level error (including its cause) reaches the real file logger.
+    $invalid = $environment.Clone()
+    $invalid.WIRI_RESTART_PARENT = 'invalid'
+    $failed = $session.Launch($image, @(), $invalid)
+    if (!$failed.Wait(15000) -or $failed.ExitCode -eq 0) { throw 'Malformed restart was accepted.' }
+    if (!(Select-String -LiteralPath "$root/local/wiri/wiri.log" -Pattern 'Wiri stopped: Restart failed: .+' -Quiet)) {
+        throw 'Startup failed without logging the cause.'
+    }
+    $report.startup_failure_logged = $true
+
     foreach ($number in 1..3) {
         $process = $session.Launch($witness, @(), $environment)
         Wait-Condition { $session.FindWindow($process,'WiriLifecycleWitness') -ne [IntPtr]::Zero } 'No fixture window.'

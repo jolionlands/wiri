@@ -20,6 +20,14 @@ Get-Process wiri | Stop-Process
 Then start wiri again.  The name of the pipe wiri listens on is in the log
 (`IPC server starting on \\.\pipe\...`); `WIRI_PIPE` names another one.
 
+### Startup seems stuck
+
+If Windows takes more than two seconds to register window event hooks, Wiri
+logs the pending operation and keeps waiting. For example, range `0x800B-0x800B`
+tracks window location changes. Allow up to five minutes for the whole set
+of hooks to register. The log includes the time each call took. If startup
+stops, look for `Wiri stopped` and its cause before trying again.
+
 ### Where is wiri's log?
 
 `wiri.exe` is a GUI-subsystem program: it has no console of its own, and

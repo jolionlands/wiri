@@ -684,7 +684,7 @@ impl Backend {
         hooks::set_backend(handle.clone());
 
         // Setup WinEventHook for AFTER events
-        let hook = WinEventHook::new(handle.clone())?;
+        let hook = WinEventHook::new(handle.clone()).inspect_err(|_| hooks::clear_backend())?;
         hook.run();
 
         // Setup CBT hook for BEFORE events (optional - don't fail if it doesn't work)
