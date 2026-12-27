@@ -11,6 +11,12 @@ $witness = Join-Path $root 'witness.exe'
 $code = [IO.File]::ReadAllText("$PSScriptRoot/private-desktop.cs") + [Environment]::NewLine +
     [IO.File]::ReadAllText("$PSScriptRoot/private-desktop-tray.cs")
 Add-Type -TypeDefinition $code -ReferencedAssemblies 'System.Drawing','System.Core'
+if ([WiriNativeDesktop]::WithinParentLifetime(100, 0, 99) -or
+    [WiriNativeDesktop]::WithinParentLifetime(100, 120, 121) -or
+    ![WiriNativeDesktop]::WithinParentLifetime(100, 0, 101) -or
+    ![WiriNativeDesktop]::WithinParentLifetime(100, 120, 110)) {
+    throw 'Process ownership must reject a stale parent ID and admit a replacement born before exit.'
+}
 Add-Type -TypeDefinition ([IO.File]::ReadAllText("$PSScriptRoot/private-desktop-witness.cs")) -OutputAssembly $witness -OutputType WindowsApplication
 
 $id = [Guid]::NewGuid().ToString('N')
