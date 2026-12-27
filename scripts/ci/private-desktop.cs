@@ -65,6 +65,7 @@ public sealed partial class WiriNativeDesktop : IDisposable {
     [DllImport("kernel32.dll", SetLastError=true)] private static extern bool TerminateProcess(IntPtr process, uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)] internal static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)] internal static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
     [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
@@ -148,6 +149,38 @@ public sealed partial class WiriNativeDesktop : IDisposable {
     public string[] DiscoverUnexpectedChildren() {
         return DiscoverUnexpectedChildren(null);
     }
+    // A snapshot's parent ID can refer to the previous user of a recycled PID.
+    // A replacement may already have outlived its parent when we discover it.
+    public static bool WithinParentLifetime(long start, long exit, long childStart) {
+        return start <= childStart && (exit == 0 || childStart <= exit);
+    }
+    private WiriOwnedProcess OpenChild(WiriOwnedProcess parent, uint id, bool successor) {
+        // Inspect with query rights only. Keep the handle open through adoption
+        // so the verified process cannot be replaced by another user of its ID.
+        IntPtr query = OpenProcess(0x1000, false, id);
+        if (query == IntPtr.Zero) return null;
+        try {
+            long start, exit, childStart, unused, kernel, user;
+            bool live = parent.Alive;
+            if (!GetProcessTimes(parent.Handle, out start, out exit, out kernel, out user) ||
+                !GetProcessTimes(query, out childStart, out unused, out kernel, out user)) throw new Win32Exception();
+            if (!WithinParentLifetime(start, live ? 0 : exit, childStart)) {
+                OwnershipAudit.Add("EXCLUDED stale parent ID " + parent.Id + " for " + id);
+                return null;
+            }
+            uint size = 32768; StringBuilder image = new StringBuilder((int)size);
+            if (!QueryFullProcessImageName(query, 0, image, ref size)) throw new Win32Exception();
+            string path = Path.GetFullPath(image.ToString());
+            if (!allowedImages.Contains(path) ||
+                (successor && !String.Equals(parent.Image, path, StringComparison.OrdinalIgnoreCase))) {
+                OwnershipAudit.Add("EXCLUDED descendant " + id + " parent " + parent.Id + " " + path);
+                throw new InvalidOperationException("Unexpected descendant image; it was not adopted or terminated: " + path);
+            }
+            IntPtr handle = OpenProcess(0x101001, false, id);
+            if (handle == IntPtr.Zero) return null;
+            return new WiriOwnedProcess { Handle=handle, Id=id, Image=path };
+        } finally { CloseHandle(query); }
+    }
     private string[] DiscoverUnexpectedChildren(WiriOwnedProcess replacing) {
         List<string> unexpected = new List<string>(); bool added;
         do {
@@ -159,23 +192,13 @@ public sealed partial class WiriNativeDesktop : IDisposable {
                 bool more = Process32First(snapshot, ref entry);
                 while (more) {
                     bool known = owned.Exists(delegate(WiriOwnedProcess p) { return p.Id == entry.processId; });
-                    bool liveParent = owned.Exists(delegate(WiriOwnedProcess p) { return p.Id == entry.parentId && p.Alive; });
+                    WiriOwnedProcess parent = owned.Find(delegate(WiriOwnedProcess p) { return p.Id == entry.parentId; });
                     // The handed-off parent can exit between polls. Its retained
                     // handle, parent ID and the fixture's exact image still apply.
                     bool successor = replacing != null && replacing.Id == entry.parentId;
-                    if (!known && (liveParent || successor)) {
-                        IntPtr handle = OpenProcess(0x101001, false, entry.processId);
-                        if (handle != IntPtr.Zero) {
-                            uint size = 32768; StringBuilder image = new StringBuilder((int)size);
-                            if (!QueryFullProcessImageName(handle, 0, image, ref size)) { CloseHandle(handle); throw new Win32Exception(); }
-                            string path = Path.GetFullPath(image.ToString());
-                            if (!allowedImages.Contains(path) ||
-                                (successor && !String.Equals(replacing.Image, path, StringComparison.OrdinalIgnoreCase))) {
-                                CloseHandle(handle);
-                                OwnershipAudit.Add("EXCLUDED descendant " + entry.processId + " parent " + entry.parentId + " " + path);
-                                throw new InvalidOperationException("Unexpected descendant image; it was not adopted or terminated: " + path);
-                            }
-                            WiriOwnedProcess child = new WiriOwnedProcess { Handle=handle, Id=entry.processId, Image=path };
+                    if (!known && parent != null && (successor || parent.Alive)) {
+                        WiriOwnedProcess child = OpenChild(parent, entry.processId, successor);
+                        if (child != null) {
                             owned.Add(child); unexpected.Add(child.Id + ": " + child.Image); added = true;
                             OwnershipAudit.Add("OWNED descendant " + child.Id + " parent " + entry.parentId + " " + child.Image);
                         }

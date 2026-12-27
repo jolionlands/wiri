@@ -44,6 +44,10 @@ file records process IDs, layout and visibility, startup command count and
 any forced cleanup. A private desktop has no Explorer notification area, so
 the test cannot check the icon's appearance or Explorer delivering the click.
 
+A replacement must have the expected parent ID, a creation time within that
+parent's lifetime and the same executable path. An older process can retain a
+recycled parent ID. The fixture excludes it using a query-only handle.
+
 ## Repository settings
 
 - `main` is protected: changes arrive through pull requests, and the
