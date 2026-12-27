@@ -28,6 +28,11 @@ log is `%LOCALAPPDATA%\wiri\wiri.log`; the file is rotated at 4 MB and the
 previous log is kept as `wiri.log.1`.  `RUST_LOG` and `-v` change the level
 as before.
 
+If Wiri disappears, search both files for `panic on`. A Rust panic records the
+build, thread, source location and message before Wiri tries to restore the
+desktop. A caught panic can also leave a record. A forced process termination
+cannot run the panic hook. Check messages for private data before sharing them.
+
 To watch the log live, start wiri from a shell with `-v`: it attaches to that
 shell's console and shows the log there as well (closing that console then
 stops wiri).  `wiri.exe -v 2> out.log` redirects it to a file instead.  A plain
