@@ -542,8 +542,11 @@ listed recurring Ctrl-C deadline.
 - `config/loader.rs::spawn_reload_handler` blocks in `recv`; `settle` uses a 200 ms
   trailing-edge debounce and an additional 400 ms error reread **after file events**.
   The native `notify` watcher is not an mtime polling loop. No recurring idle deadline.
-- `ipc/server.rs::run_state_task` awaits `Notify`; snapshots/diffs only while subscribed
-  after actual changes. The layout-request drainer in `main` awaits `recv`; IPC listener,
+- `ipc/server.rs::run_state_task` awaits `Notify` and compares snapshots only for
+  subscribers after changes. While a busy window has a queued IPC placement,
+  a 100 ms timer checks that window for up to five seconds, even without
+  subscribers. It stops when the last request settles or expires.
+  The layout-request drainer in `main` awaits `recv`; IPC listener,
   client readers, subscribers and the keyboard-action receiver await I/O/channels.
   `GetMessageW` pumps block. Do not replace them with periodic sampling.
 - `backend/hooks.rs::winevent_proc` / `detect_size_class_change`: every external,

@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, error, info, warn};
-use windows::Win32::UI::WindowsAndMessaging::{SET_WINDOW_POS_FLAGS, SWP_NOMOVE, SWP_NOSIZE};
+use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
 
 use super::messages::{
     BindingInfo, FocusedWindowResponse, IpcEvent, IpcMessage, MonitorInfo, OverviewStateResponse,
@@ -14,6 +14,9 @@ use super::pipe_path;
 use super::state::{self, IpcSnapshot};
 use crate::layout::TilingEngine;
 use crate::utils::{Rect, WindowId};
+
+mod window_geometry;
+use window_geometry::QueuedPlacements;
 
 /// How long a client waits for the answer to one request before it is told
 /// that wiri is busy.  `wiri-ctl` and scripts rely on a reply within about two
@@ -32,6 +35,7 @@ pub struct IpcServer {
     /// (switch_workspace, focus_window, etc.) which need a real backend to
     /// show/hide/position windows.
     backend: Option<crate::backend::BackendHandle>,
+    queued_placements: QueuedPlacements,
     /// Optional one-shot sender to request graceful shutdown of main.
     shutdown_tx: Arc<parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// Optional sender to request a config reload on the main loop.
@@ -127,6 +131,7 @@ impl IpcServer {
             event_tx,
             engine: None,
             backend: None,
+            queued_placements: QueuedPlacements::default(),
             shutdown_tx: Arc::new(parking_lot::Mutex::new(None)),
             reload_tx: parking_lot::Mutex::new(None),
             config_path: parking_lot::Mutex::new(None),
@@ -281,11 +286,22 @@ impl IpcServer {
             .ok()
     }
 
-    /// Tell the subscribers about changes, once for a burst of them, and only while somebody is
-    /// subscribed.  It sleeps until `notify_state_changed` wakes it: no timer, no polling.
+    /// Coalesce state changes for subscribers. A timer runs only while an IPC
+    /// placement is waiting for a busy application, even without subscribers.
     pub async fn run_state_task(self: Arc<Self>) {
+        let mut retry = tokio::time::interval(std::time::Duration::from_millis(100));
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            super::STATE_CHANGED.notified().await;
+            tokio::select! {
+                _ = super::STATE_CHANGED.notified() => {}
+                _ = retry.tick(), if !self.queued_placements.lock().is_empty() => {
+                    let server = Arc::clone(&self);
+                    if tokio::task::spawn_blocking(move || server.confirm_placements(std::time::Instant::now())).await.is_err() {
+                        error!("IPC: confirming a queued placement panicked");
+                    }
+                    continue;
+                }
+            }
             if self.event_tx.receiver_count() == 0 {
                 continue;
             }
@@ -1358,16 +1374,7 @@ impl IpcServer {
                 };
                 let rect = Rect::new(x, y, current.size.w, current.size.h);
                 match self.apply_ipc_window_rect(window_hwnd, current, rect, SWP_NOSIZE) {
-                    Ok(applied) => {
-                        self.broadcast_event(IpcEvent::WindowMoved {
-                            window_hwnd,
-                            x: applied.loc.x,
-                            y: applied.loc.y,
-                            width: applied.size.w,
-                            height: applied.size.h,
-                        });
-                        serde_json::json!({"success": true})
-                    }
+                    Ok(()) => serde_json::json!({"success": true}),
                     Err(e) => serde_json::json!({"success": false, "error": e}),
                 }
             }
@@ -1391,14 +1398,7 @@ impl IpcServer {
                 };
                 let rect = Rect::new(current.loc.x, current.loc.y, width, height);
                 match self.apply_ipc_window_rect(window_hwnd, current, rect, SWP_NOMOVE) {
-                    Ok(applied) => {
-                        self.broadcast_event(IpcEvent::WindowResized {
-                            window_hwnd,
-                            width: applied.size.w,
-                            height: applied.size.h,
-                        });
-                        serde_json::json!({"success": true})
-                    }
+                    Ok(()) => serde_json::json!({"success": true}),
                     Err(e) => serde_json::json!({"success": false, "error": e}),
                 }
             }
@@ -2331,71 +2331,11 @@ impl IpcServer {
             }
         }
     }
-
-    fn apply_ipc_window_rect(
-        &self,
-        hwnd: isize,
-        before: Rect,
-        rect: Rect,
-        preserve: SET_WINDOW_POS_FLAGS,
-    ) -> std::result::Result<Rect, String> {
-        let Some(backend) = &self.backend else {
-            return Err("backend not initialized".to_string());
-        };
-
-        backend
-            .set_window_position(hwnd, rect, crate::backend::default_flags() | preserve)
-            .map_err(|e| format!("SetWindowPos failed for {}: {}", hwnd, e))?;
-
-        let rect = placed_window_bounds(hwnd, before, rect)?;
-
-        if let Some(mut info) = backend.get_window(hwnd) {
-            info.bounds = rect;
-            backend.update_window(hwnd, info);
-        }
-        if let Some(engine) = &self.engine {
-            engine
-                .write()
-                .update_window_bounds(WindowId::new(hwnd), rect);
-        }
-
-        Ok(rect)
-    }
 }
 
 impl Default for IpcServer {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// SetWindowPos may queue work on another UI thread. Only the IPC worker
-/// waits here, without the engine lock. Allow roughly two frames for the
-/// actual placement, including DPI rounding and application size limits.
-fn placed_window_bounds(hwnd: isize, before: Rect, requested: Rect) -> Result<Rect, String> {
-    use std::time::{Duration, Instant};
-
-    let observe = || {
-        crate::backend::visible_window_bounds(hwnd)
-            .ok_or_else(|| format!("Window {hwnd} disappeared during placement"))
-    };
-    let start = Instant::now();
-    loop {
-        let actual = observe()?;
-        if actual == requested || actual != before {
-            return Ok(actual);
-        }
-        if start.elapsed() >= Duration::from_millis(32) {
-            // The app may have clamped back to the original frame. If it is
-            // still busy, keep the queued target instead of reporting a stale
-            // pre-request frame as the result.
-            return if super::instance::window_answers(hwnd, 8) {
-                observe()
-            } else {
-                Ok(requested)
-            };
-        }
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
