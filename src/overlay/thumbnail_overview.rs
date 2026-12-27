@@ -76,11 +76,22 @@ impl OverviewWorkspace {
     }
 }
 
+impl OverviewWorkspace {
+    pub(crate) fn accepts_drop(&self, x: i32, y: i32, clip: bool) -> bool {
+        if clip {
+            contains(self.rect, x, y)
+        } else {
+            y >= self.rect.loc.y && y < self.rect.bottom()
+        }
+    }
+}
+
 /// Publish this after computing an overview layout, including after keyboard
 /// navigation. Bounds are the focused monitor, not the primary screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverviewContext {
     pub bounds: Rect,
+    pub clip_to_workspace: bool,
     pub workspaces: Vec<OverviewWorkspace>,
     pub focused: Option<WindowId>,
 }
@@ -1190,6 +1201,7 @@ mod tests {
     fn context() -> OverviewContext {
         OverviewContext {
             bounds: Rect::new(-1920, 0, 1920, 1080),
+            clip_to_workspace: false,
             focused: Some(WindowId::new(1)),
             workspaces: vec![OverviewWorkspace::new(
                 2,

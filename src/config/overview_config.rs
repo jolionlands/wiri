@@ -2,6 +2,8 @@
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverviewConfig {
     pub zoom: f64,
+    /// Restrict previews to the workspace background, including its sides.
+    pub clip_to_workspace: bool,
     pub backdrop_color: [u8; 4],
     /// `overview { backdrop-color }` was written. Without it the overview paints the
     /// layout's `background-color` when there is one (see `TilingEngine::overview_options`).
@@ -14,6 +16,7 @@ impl Default for OverviewConfig {
     fn default() -> Self {
         Self {
             zoom: 0.5,
+            clip_to_workspace: false,
             backdrop_color: [0x26, 0x26, 0x26, 255],
             backdrop_set: false,
             wallpaper: WallpaperConfig::default(),

@@ -327,8 +327,8 @@ impl TilingEngine {
     /// `(window, screen rect)` plus the workspace row each tile is clipped to.
     ///
     /// niri draws each workspace at `zoom *` its normal size through the
-    /// workspace's *own* horizontal camera. Wiri also shows columns extending
-    /// past the sides of the workspace background, up to the work area edges.
+    /// workspace's *own* horizontal camera. By default Wiri also shows columns
+    /// extending past the sides of the background, up to the work area edges.
     ///
     /// With the opt-in `layout { unified-grid }` on for this monitor every row is
     /// drawn through the monitor's *one* shared camera instead
@@ -361,6 +361,7 @@ impl TilingEngine {
         );
         let mut positions = Vec::new();
         let mut clips = Vec::new();
+        let options = self.overview_options();
         for entry in &workspaces {
             let (id, workspace_rect) = (entry.id, entry.rect);
             // A receding row (depth) draws its strip at its own, smaller zoom.
@@ -368,14 +369,18 @@ impl TilingEngine {
             let Some(ws) = monitor.workspaces.get(&id) else {
                 continue;
             };
-            // The workspace background marks the normal viewport. Either side
-            // of it can show more of the same strip at overview scale.
-            let row_clip = Rect::new(
-                view.loc.x,
-                workspace_rect.loc.y,
-                view.size.w,
-                workspace_rect.size.h,
-            );
+            // Keep full tile geometry for DWM's proportional source crop.
+            // Rendering, focus rings and hit testing all use this same clip.
+            let row_clip = if options.clip_to_workspace {
+                workspace_rect
+            } else {
+                Rect::new(
+                    view.loc.x,
+                    workspace_rect.loc.y,
+                    view.size.w,
+                    workspace_rect.size.h,
+                )
+            };
             // Each workspace lays out inside its own configured insets (C2), then the
             // camera transform places that inside the shared stack entry.
             let cfg = self.effective_config_for_workspace(output, id);
@@ -427,9 +432,10 @@ impl TilingEngine {
         // output's layout pass must not republish its own geometry to that host.
         let hosted = self.overview_camera.output.map_or(true, |o| o == output);
         if let (true, Some(sink)) = (hosted, &self.thumbnail_overview) {
-            sink.set_appearance(self.overview_options(), zoom);
+            sink.set_appearance(options, zoom);
             sink.set_context(OverviewContext {
                 bounds: monitor.bounds,
+                clip_to_workspace: options.clip_to_workspace,
                 workspaces,
                 focused: monitor.focus_window,
             });
@@ -444,6 +450,7 @@ impl TilingEngine {
             .monitors
             .iter()
             .find(|(_, m)| m.bounds.contains_point(point))?;
+        let clip = self.overview_options().clip_to_workspace;
         // The same camera view `workspace_overview_scene` stacks the workspaces in.
         overview_workspace_stack(
             monitor,
@@ -453,7 +460,7 @@ impl TilingEngine {
             self.overview_depth(output),
         )
         .into_iter()
-        .find(|ws| point.y >= ws.rect.loc.y && point.y < ws.rect.bottom())
+        .find(|ws| ws.accepts_drop(point.x, point.y, clip))
         .map(|ws| (output, ws.id))
     }
 
@@ -706,6 +713,47 @@ mod tests {
         config.overview.zoom = zoom;
         e.set_full_config(config);
         (e, output)
+    }
+
+    #[test]
+    fn clipping_crops_both_sides_without_moving_the_strip_or_changing_pan() {
+        let (mut engine, _, output) = grid_overview_engine(false);
+        let mut config = crate::config::Config::default();
+        engine.set_full_config(config.clone());
+        let sink = crate::overlay::MockThumbnailOverview::new();
+        engine.install_thumbnail_overview(sink.clone());
+        overview_at_half(&mut engine);
+        engine
+            .monitors
+            .get_mut(&output)
+            .unwrap()
+            .workspaces
+            .get_mut(&0)
+            .unwrap()
+            .scroll_offset
+            .x = 450;
+        let (before, _) = engine.workspace_overview_scene(output);
+        let row = sink.last_context().unwrap().workspaces[0].rect;
+        let outside = Point::new(row.loc.x - 1, row.loc.y + 1);
+        assert_eq!(engine.overview_workspace_at(outside), Some((output, 0)));
+
+        config.overview.clip_to_workspace = true;
+        engine.set_full_config(config);
+        let (positions, clips) = engine.workspace_overview_scene(output);
+        assert_eq!(positions, before);
+        assert!(sink.last_context().unwrap().clip_to_workspace);
+        assert_eq!(engine.overview_workspace_at(outside), None);
+        assert_eq!(engine.overview_workspace_at(row.loc), Some((output, 0)));
+        let visible = |id| {
+            let id = WindowId::new(id);
+            let dst = positions.iter().find(|(w, _)| *w == id).unwrap().1;
+            let clip = clips.iter().find(|(w, _)| *w == id).unwrap().1;
+            assert_eq!(clip, row);
+            overview_geometry::visible_tile(dst, clip)
+        };
+        assert_eq!(visible(1000), None);
+        assert_eq!(visible(1001).unwrap().loc.x, row.loc.x);
+        assert_eq!(visible(1003).unwrap().right(), row.right());
     }
 
     #[test]

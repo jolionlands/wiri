@@ -7,6 +7,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Overview
 
+- Add `clip-to-workspace` inside `overview` to crop previews and their click
+  and drop targets to each workspace frame. The wider view is still the
+  default. (#30)
 - A window that accepts a different width from its requested proportion now
   keeps its actual column width in overview. Its preview no longer covers
   the next column or leaves an extra gap. (#30)

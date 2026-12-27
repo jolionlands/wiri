@@ -394,6 +394,7 @@ accepted with a warning.
 ```kdl
 overview {
     zoom 0.5                      // 0 to 1; lower values make the workspaces smaller
+    // clip-to-workspace          // optional, crop previews at the workspace edges
     backdrop-color "#262626"      // behind the workspaces
     wallpaper {                   // optional Windows wallpaper backdrop
         opacity 0.82              // 0 to 1, blended with backdrop-color
@@ -415,6 +416,14 @@ opaque for DWM previews. With `wallpaper { ... }`, Wiri reads the current Window
 wallpaper for the overview's monitor on each open and crops it to fill the view.
 A monitor with a solid-color desktop or an unavailable image uses `backdrop-color`.
 Omit the wallpaper block or use `wallpaper { off; }` to use the solid backdrop.
+
+By default, the sides of a workspace show more of its horizontal strip.
+Add `clip-to-workspace` inside `overview` to crop previews to each workspace
+frame. Only visible parts of a preview can be clicked. The areas beside the
+frame no longer accept drops onto that workspace, and the gaps between rows
+still accept new workspaces. Remove the flag or set it to `false` to show the
+wider strip again.
+
 To focus a window in overview, click it or navigate with the arrow keys and press Enter. Drag it onto a
 workspace or into the gap above, between or below workspaces, use the wheel to change workspace,
 drag with the right button to scroll the view; with a touchscreen the primary finger pans and
