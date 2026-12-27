@@ -12,6 +12,11 @@ impl Decoder {
                         cfg.zoom = value;
                     }
                 }
+                "clip-to-workspace" => {
+                    if let Some(clip) = self.flag(child) {
+                        cfg.clip_to_workspace = clip;
+                    }
+                }
                 "backdrop-color" => {
                     if let Some(value) = self.paint_color(child).and_then(|s| parse_css_color(&s)) {
                         cfg.backdrop_color = value;
@@ -109,7 +114,13 @@ impl Decoder {
                 _ => self.unknown(
                     child,
                     "'overview'",
-                    &["zoom", "backdrop-color", "wallpaper", "workspace-shadow"],
+                    &[
+                        "zoom",
+                        "clip-to-workspace",
+                        "backdrop-color",
+                        "wallpaper",
+                        "workspace-shadow",
+                    ],
                 ),
             }
         }
@@ -144,6 +155,20 @@ mod tests {
         assert!(d.issues.is_empty());
         assert!(d.config.overview.workspace_shadow.off);
     }
+
+    #[test]
+    fn workspace_clipping_is_opt_in_and_accepts_a_boolean() {
+        for (body, enabled) in [
+            ("", false),
+            ("clip-to-workspace;", true),
+            ("clip-to-workspace false;", false),
+        ] {
+            let d = decode_text(&format!("overview {{ {body} }}"), "", None);
+            assert!(d.issues.is_empty(), "{:?}", d.issues);
+            assert_eq!(d.config.overview.clip_to_workspace, enabled);
+        }
+    }
+
     #[test]
     fn overview_wallpaper_is_opt_in_and_accepts_blur_and_opacity() {
         let cfg = decode_text("", "", None).config.overview;
@@ -164,6 +189,8 @@ mod tests {
             "zoom -0.1",
             "zoom 1.1",
             "zoom nan",
+            "clip-to-workspace maybe",
+            "clip-to-workspace { unexpected; }",
             "backdrop-color nonsense",
             "wallpaper { opacity -0.1; }",
             "wallpaper { opacity 1.1; }",

@@ -20,7 +20,9 @@ pub fn drop_target(context: &OverviewContext, x: i32, y: i32) -> Option<DropTarg
             return Some(DropTarget::InsertBefore(Some(ws.id)));
         }
         if y < ws.rect.bottom() {
-            return Some(DropTarget::Workspace(ws.id));
+            return ws
+                .accepts_drop(x, y, context.clip_to_workspace)
+                .then_some(DropTarget::Workspace(ws.id));
         }
     }
     Some(DropTarget::InsertBefore(None))
@@ -213,6 +215,7 @@ mod tests {
     fn context() -> OverviewContext {
         OverviewContext {
             bounds: Rect::new(-100, 0, 800, 800),
+            clip_to_workspace: false,
             focused: None,
             workspaces: vec![
                 OverviewWorkspace::new(0, Rect::new(100, 100, 400, 250), true),
@@ -220,6 +223,22 @@ mod tests {
             ],
         }
     }
+
+    #[test]
+    fn clipped_drop_targets_end_at_the_workspace_sides() {
+        let mut c = context();
+        assert_eq!(drop_target(&c, 99, 101), Some(DropTarget::Workspace(0)));
+        c.clip_to_workspace = true;
+        assert_eq!(drop_target(&c, 99, 101), None);
+        assert_eq!(drop_target(&c, 100, 101), Some(DropTarget::Workspace(0)));
+        assert_eq!(drop_target(&c, 499, 101), Some(DropTarget::Workspace(0)));
+        assert_eq!(drop_target(&c, 500, 101), None);
+        assert_eq!(
+            drop_target(&c, 250, 375),
+            Some(DropTarget::InsertBefore(Some(1)))
+        );
+    }
+
     #[test]
     fn drop_distinguishes_workspaces_and_all_three_insertion_regions() {
         let c = context();
