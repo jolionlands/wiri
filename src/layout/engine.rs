@@ -4492,7 +4492,13 @@ impl TilingEngine {
                         cfg.output_scale(),
                         self.column_sizing_mode(column),
                     );
-                    let rect = if zoom == 1.0 && self.column_sizing_mode(column) == DrawMode::Inset
+                    // The overview projects this strip at zoom 1 before scaling
+                    // the row. Its previews must keep the observed column widths
+                    // that positioned their neighbours. Keep the proportional
+                    // size request for the next native resize.
+                    let rect = if zoom == 1.0
+                        && !self.is_overview()
+                        && self.column_sizing_mode(column) == DrawMode::Inset
                     {
                         self.resolved_window_geometry(
                             tile.window_id,

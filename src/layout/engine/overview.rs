@@ -935,6 +935,40 @@ mod tests {
     }
 
     #[test]
+    fn a_proportional_preview_cannot_cover_its_neighbour_after_native_resize() {
+        let (mut engine, _backend, output) = grid_overview_engine(false);
+        overview_at_half(&mut engine);
+        engine.config.projection_scale = Some(1.25);
+        let monitor = engine.monitors.get_mut(&output).unwrap();
+        let ws = monitor.workspaces.get_mut(&0).unwrap();
+        ws.scroll_offset.x = 0;
+        // A window can accept a different native width from its proportion.
+        // The next column starts after the observed width.
+        ws.columns[0].set_proportion(0.7, 1000, 16);
+        for observed in [280, 780] {
+            let ws = engine
+                .monitors
+                .get_mut(&output)
+                .unwrap()
+                .workspaces
+                .get_mut(&0)
+                .unwrap();
+            ws.columns[0].tiles[0].observed_width = Some(observed);
+            let (positions, clips) = engine.workspace_overview_scene(output);
+            let visible = |id| {
+                let id = WindowId::new(id);
+                let dst = positions.iter().find(|(win, _)| *win == id).unwrap().1;
+                let clip = clips.iter().find(|(win, _)| *win == id).unwrap().1;
+                overview_geometry::visible_tile(dst, clip).unwrap()
+            };
+            let left = visible(1000);
+            let right = visible(1001);
+            assert_eq!(left.size.w, observed / 2);
+            assert_eq!(right.loc.x - left.right(), 8, "{left:?} and {right:?}");
+        }
+    }
+
+    #[test]
     fn overview_shows_columns_on_both_sides_of_the_normal_viewport() {
         let (mut engine, _backend, output) = grid_overview_engine(false);
         overview_at_half(&mut engine);
