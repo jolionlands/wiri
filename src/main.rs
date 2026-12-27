@@ -180,18 +180,19 @@ async fn run() -> Result<()> {
     // goes to stderr (`wiri.exe 2>wiri.log` captures everything that matters).
     let stderr_layer =
         wiri::logging::stderr_is_usable().then(|| fmt::layer().with_writer(std::io::stderr));
-    let file_layer = wiri::logging::default_log_path()
+    let file_log = wiri::logging::default_log_path()
         .and_then(|path| wiri::logging::RotatingFile::open(path, wiri::logging::LOG_MAX_BYTES).ok())
-        .map(|file| {
-            fmt::layer()
-                .with_ansi(false)
-                .with_writer(wiri::logging::SharedLog::new(file))
-        });
+        .map(wiri::logging::SharedLog::new);
+    let file_layer = file_log
+        .clone()
+        .map(|log| fmt::layer().with_ansi(false).with_writer(log));
     tracing_subscriber::registry()
         .with(stderr_layer)
         .with(file_layer)
         .with(filter)
         .init();
+
+    let panic_recovery = wiri::logging::install_panic_hook(file_log);
 
     // A tray replacement must not run the single-instance probe, restore
     // windows or install hooks until its predecessor is completely gone.
@@ -275,17 +276,10 @@ async fn run() -> Result<()> {
         wiri::backend::hidden::enable_persistence(path.clone());
         wiri::backend::hidden::restore_from_file(&path);
     }
-    {
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            // Whatever is going wrong, do not strand hidden windows.
-            wiri::backend::hidden::restore_all_hidden();
-            // Nor leave the pointer invisible: `cursor { hide-after-inactive-ms }` swaps the
-            // system cursors, and only this puts the user's own back after a crash.
-            wiri::input::cursor_hide::panic_restore();
-            default_hook(info);
-        }));
-    }
+    let _ = panic_recovery.set(|| {
+        wiri::backend::hidden::restore_all_hidden();
+        wiri::input::cursor_hide::panic_restore();
+    });
     // A previous run may have died while the pointer was hidden: reload the user's cursors
     // before anything else can hide them again.
     wiri::input::cursor_hide::restore_at_startup();

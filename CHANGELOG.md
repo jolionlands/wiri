@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Crash reports
+
+- A Rust panic in Wiri now leaves the build version, thread, source location and
+  message in `wiri.log`, even when launched from Explorer. (#30)
+
 ### Restart from the tray
 
 - **Restart Wiri** hands the current workspace layout to a fresh process that opens the active

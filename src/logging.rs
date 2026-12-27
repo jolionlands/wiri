@@ -10,8 +10,8 @@ use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tracing_subscriber::fmt::MakeWriter;
+use std::sync::{Arc, OnceLock};
+use tracing_subscriber::fmt::{format::Writer, time::FormatTime, MakeWriter};
 
 /// Rotate the log when it grows past this size.
 pub const LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -106,12 +106,76 @@ impl Write for RotatingFile {
 /// A [`RotatingFile`] shared between all threads that log, in the form the
 /// `tracing` fmt layer wants (`MakeWriter`).
 #[derive(Clone)]
-pub struct SharedLog(Arc<Mutex<RotatingFile>>);
+pub struct SharedLog {
+    file: Arc<Mutex<RotatingFile>>,
+    path: PathBuf,
+}
 
 impl SharedLog {
     pub fn new(file: RotatingFile) -> Self {
-        Self(Arc::new(Mutex::new(file)))
+        Self {
+            path: file.path.clone(),
+            file: Arc::new(Mutex::new(file)),
+        }
     }
+
+    // Never re-enter tracing or wait for a lock the panicking thread might
+    // already hold. Normally use the same rotation policy as every other line.
+    fn append_panic(&self, line: &str) {
+        if let Some(mut log) = self.file.try_lock() {
+            let _ = log.write_all(line.as_bytes());
+        } else if let Ok(mut file) = OpenOptions::new().append(true).open(&self.path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    fn record_panic(&self, panic: &std::panic::PanicHookInfo<'_>) {
+        let mut timestamp = String::new();
+        let _ =
+            tracing_subscriber::fmt::time::SystemTime.format_time(&mut Writer::new(&mut timestamp));
+        let thread = std::thread::current();
+        let location = panic.location().map(|p| p.to_string()).unwrap_or_default();
+        let message = panic.payload_as_str().unwrap_or("<non-string payload>");
+        let line = format!(
+            "{timestamp} ERROR wiri {} panic on '{}' at {}: {}\n",
+            crate::version_string(),
+            single_line(thread.name().unwrap_or("<unnamed>"), 128),
+            single_line(&location, 512),
+            single_line(message, 4096),
+        );
+        self.append_panic(&line);
+    }
+}
+
+/// Record startup panics too, but let the caller arm desktop recovery only
+/// once it owns the session. A failed replacement must leave its predecessor alone.
+pub fn install_panic_hook(log: Option<SharedLog>) -> Arc<OnceLock<fn()>> {
+    let recovery = Arc::new(OnceLock::<fn()>::new());
+    let on_panic = recovery.clone();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(file) = &log {
+            file.record_panic(info);
+        }
+        if let Some(recover) = on_panic.get() {
+            recover();
+        }
+        previous(info);
+    }));
+    recovery
+}
+
+fn single_line(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    let mut line: String = chars
+        .by_ref()
+        .take(limit)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        line.push_str("...");
+    }
+    line
 }
 
 /// One `write` handle onto a [`SharedLog`].
@@ -135,7 +199,7 @@ impl<'a> MakeWriter<'a> for SharedLog {
     type Writer = LogWriter;
 
     fn make_writer(&'a self) -> Self::Writer {
-        LogWriter(self.0.clone())
+        LogWriter(self.file.clone())
     }
 }
 
@@ -261,6 +325,59 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"old\nnew\n");
         assert!(!backup_path(&path).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_hook_records_and_chains() {
+        // Hooks are process-wide. Exercise real panics in a child so the
+        // other tests keep the harness hook and no real desktop is touched.
+        use std::os::windows::process::CommandExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        const CHILD: &str = "WIRI_TEST_PANIC_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
+            static RESTORED: AtomicUsize = AtomicUsize::new(0);
+            std::panic::set_hook(Box::new(|_| {
+                PREVIOUS.fetch_add(1, Ordering::Relaxed);
+            }));
+            let path = PathBuf::from(dir).join("wiri.log");
+            let log = SharedLog::new(RotatingFile::open(path, LOG_MAX_BYTES).unwrap());
+            let recovery = install_panic_hook(Some(log.clone()));
+            let _ = std::panic::catch_unwind(|| panic!("startup\nfailure"));
+            assert_eq!(RESTORED.load(Ordering::Relaxed), 0);
+            recovery
+                .set(|| {
+                    RESTORED.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            let _held = log.file.lock();
+            let _ = std::panic::catch_unwind(|| std::panic::panic_any(123));
+            assert_eq!(RESTORED.load(Ordering::Relaxed), 1);
+            assert_eq!(PREVIOUS.load(Ordering::Relaxed), 2);
+            return;
+        }
+        let dir = temp_dir("panic");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "logging::tests::panic_hook_records_and_chains"])
+            .env(CHILD, &dir)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let text = std::fs::read_to_string(dir.join("wiri.log")).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.contains(&crate::version_string()));
+        assert!(text.contains("logging.rs:"));
+        assert!(text.contains("startup failure"));
+        assert!(text.contains("<non-string payload>"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_fields_are_single_line_and_bounded_on_char_boundaries() {
+        assert_eq!(single_line("a\n\tb", 4), "a  b");
+        assert_eq!(single_line("ab雪c", 3), "ab雪...");
     }
 
     #[test]
